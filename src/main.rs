@@ -8,6 +8,7 @@ use gtk::prelude::*;
 use services::audio::run_audio_monitor;
 use services::mpris::run_mpris_service;
 use services::notifications::run_notification_monitor;
+use services::system::run_system_monitor;
 use state::{IslandEvent, MediaCommand};
 use std::sync::mpsc;
 use tokio::sync::mpsc as tokio_mpsc;
@@ -27,12 +28,14 @@ fn main() {
         rt.block_on(async move {
             let mpris_tx = ev_tx.clone();
             let notif_tx = ev_tx.clone();
-            let audio_tx = ev_tx;
+            let audio_tx = ev_tx.clone();
+            let sys_tx = ev_tx;
 
             tokio::join!(
                 run_mpris_service(mpris_tx, cmd_rx),
                 run_notification_monitor(notif_tx),
                 run_audio_monitor(audio_tx),
+                run_system_monitor(sys_tx),
             );
         });
     });

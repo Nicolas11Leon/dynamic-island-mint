@@ -32,6 +32,15 @@ pub struct NotificationInfo {
     pub received_at: Instant,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct SystemStats {
+    pub cpu_pct: u8,
+    pub ram_pct: u8,
+    pub battery_pct: Option<u8>,
+    pub battery_charging: bool,
+    pub brightness_pct: Option<u8>,
+}
+
 #[derive(Debug, Clone)]
 pub enum MediaCommand {
     PlayPause(String),
@@ -55,4 +64,5 @@ pub enum IslandEvent {
         muted: bool,
     },
     MicActiveChanged(bool),
+    SystemStatsUpdated(SystemStats),
 }

@@ -1,7 +1,8 @@
 use crate::config::Config;
 use crate::physics::Spring;
 use crate::services::audio::{set_volume_blocking, toggle_mute_blocking};
-use crate::state::{IslandEvent, IslandMode, MediaCommand, MediaInfo, NotificationInfo};
+use crate::services::system::{set_brightness_blocking, take_area_screenshot};
+use crate::state::{IslandEvent, IslandMode, MediaCommand, MediaInfo, NotificationInfo, SystemStats};
 use crate::ui::renderer::{draw_island, target_dimensions, HitAction, HitRegion, RenderContext};
 use crate::ui::settings::open_settings_window;
 use gdk::prelude::*;
@@ -26,8 +27,9 @@ struct AppState {
     volume_percent: u8,
     volume_muted: bool,
     mic_active: bool,
+    dnd_active: bool,
+    sys_stats: SystemStats,
     transient_until: Option<Instant>,
-    timer_end: Option<Instant>,
 
     w_spring: Spring,
     h_spring: Spring,
@@ -50,8 +52,9 @@ impl AppState {
             volume_percent: 50,
             volume_muted: false,
             mic_active: false,
+            dnd_active: false,
+            sys_stats: SystemStats::default(),
             transient_until: None,
-            timer_end: None,
 
             w_spring: Spring::new(tw),
             h_spring: Spring::new(th),
@@ -95,22 +98,12 @@ impl AppState {
             active,
             self.players.len(),
             self.mic_active,
-            self.timer_end.is_some(),
+            self.dnd_active,
             &cfg,
         );
         self.w_spring.set_target(tw);
         self.h_spring.set_target(th);
         self.r_spring.set_target(tr);
-    }
-
-    fn timer_remaining_secs(&self) -> Option<u64> {
-        let end = self.timer_end?;
-        let now = Instant::now();
-        if end > now {
-            Some((end - now).as_secs())
-        } else {
-            None
-        }
     }
 }
 
@@ -164,7 +157,6 @@ pub fn build_and_run_ui(
 
             let mut s = st.borrow_mut();
             let cfg = s.config.borrow().clone();
-            let timer_rem = s.timer_remaining_secs();
             let sel_idx = s.selected_player_index();
             let active_media = s.active_media().cloned();
             let art_surf = s.active_art_surface();
@@ -185,7 +177,8 @@ pub fn build_and_run_ui(
                 volume_percent: s.volume_percent,
                 volume_muted: s.volume_muted,
                 mic_active: s.mic_active,
-                timer_remaining_secs: timer_rem,
+                dnd_active: s.dnd_active,
+                sys_stats: &s.sys_stats,
                 anim_time: s.anim_time,
                 content_alpha: 1.0,
             };
@@ -257,13 +250,20 @@ pub fn build_and_run_ui(
                         s.volume_muted = false;
                         set_volume_blocking(pct);
                     }
-                    HitAction::ToggleTimer => {
-                        if s.timer_end.is_some() {
-                            s.timer_end = None;
-                        } else {
-                            s.timer_end = Some(Instant::now() + Duration::from_secs(25 * 60));
-                        }
+                    HitAction::SetBrightness(_) => {
+                        let frac = ((px - rx_x) / rx_w.max(1.0)).clamp(0.05, 1.0);
+                        let pct = (frac * 100.0).round() as u8;
+                        s.sys_stats.brightness_pct = Some(pct);
+                        set_brightness_blocking(pct);
+                    }
+                    HitAction::ToggleDnd => {
+                        s.dnd_active = !s.dnd_active;
                         s.update_targets();
+                    }
+                    HitAction::TakeScreenshot => {
+                        s.mode = IslandMode::Compact;
+                        s.update_targets();
+                        take_area_screenshot();
                     }
                     HitAction::OpenSettings => {
                         let cfg_rc = s.config.clone();
@@ -410,7 +410,7 @@ pub fn build_and_run_ui(
                             s.transient_until = None;
                             s.update_targets();
                             needs_redraw = true;
-                        } else if !notif.is_call && cfg.enable_notifications {
+                        } else if !notif.is_call && cfg.enable_notifications && !s.dnd_active {
                             s.notification = Some(notif);
                             s.mode = IslandMode::Notification;
                             s.transient_until = Some(
@@ -438,6 +438,10 @@ pub fn build_and_run_ui(
                         s.update_targets();
                         needs_redraw = true;
                     }
+                    IslandEvent::SystemStatsUpdated(stats) => {
+                        s.sys_stats = stats;
+                        needs_redraw = true;
+                    }
                 }
             }
 
@@ -446,14 +450,6 @@ pub fn build_and_run_ui(
                     s.transient_until = None;
                     s.notification = None;
                     s.mode = IslandMode::Compact;
-                    s.update_targets();
-                    needs_redraw = true;
-                }
-            }
-
-            if let Some(end) = s.timer_end {
-                if Instant::now() >= end {
-                    s.timer_end = None;
                     s.update_targets();
                     needs_redraw = true;
                 }

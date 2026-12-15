@@ -1,5 +1,5 @@
 use crate::config::Config;
-use crate::state::{IslandMode, MediaInfo, NotificationInfo};
+use crate::state::{IslandMode, MediaInfo, NotificationInfo, SystemStats};
 use chrono::Local;
 use std::f64::consts::PI;
 
@@ -11,9 +11,11 @@ pub enum HitAction {
     SelectPlayer(usize),
     DismissNotification,
     OpenSettings,
-    ToggleTimer,
+    ToggleDnd,
+    TakeScreenshot,
     ToggleMute,
-    SetVolume(f64), // 0.0..=1.0
+    SetVolume(f64),     // 0.0..=1.0
+    SetBrightness(f64), // 0.0..=1.0
     ToggleExpand,
 }
 
@@ -49,7 +51,8 @@ pub struct RenderContext<'a> {
     pub volume_percent: u8,
     pub volume_muted: bool,
     pub mic_active: bool,
-    pub timer_remaining_secs: Option<u64>,
+    pub dnd_active: bool,
+    pub sys_stats: &'a SystemStats,
     pub anim_time: f64,
     pub content_alpha: f64,
 }
@@ -59,7 +62,7 @@ pub fn target_dimensions(
     media: Option<&MediaInfo>,
     player_count: usize,
     mic_active: bool,
-    timer_running: bool,
+    dnd_active: bool,
     config: &Config,
 ) -> (f64, f64, f64) {
     match mode {
@@ -78,8 +81,8 @@ pub fn target_dimensions(
             if config.enable_mic_indicator && mic_active {
                 w += 18.0;
             }
-            if timer_running {
-                w += 52.0;
+            if dnd_active {
+                w += 16.0;
             }
             (w.clamp(96.0, 270.0), 36.0, 18.0)
         }
@@ -90,7 +93,7 @@ pub fn target_dimensions(
             let h = if player_count > 1 { 174.0 } else { 148.0 };
             (396.0, h, 34.0)
         }
-        IslandMode::ExpandedHub => (380.0, 172.0, 34.0),
+        IslandMode::ExpandedHub => (396.0, 196.0, 34.0),
     }
 }
 
@@ -248,14 +251,11 @@ fn draw_compact(
         }
     }
 
-    // Timer badge if active
-    if let Some(rem) = ctx.timer_remaining_secs {
-        let mins = rem / 60;
-        let secs = rem % 60;
-        let t_str = format!("{:02}:{:02}", mins, secs);
-        let [ar, ag, ab] = palette.accent;
-        cr.set_source_rgba(ar, ag, ab, ctx.content_alpha);
-        draw_text_aligned(cr, &t_str, right_cursor - 46.0, y, 46.0, h, "Sans Bold 9", pango::Alignment::Right, true);
+    // DND indicator dot if active
+    if ctx.dnd_active {
+        cr.set_source_rgba(0.68, 0.48, 1.0, 0.92 * ctx.content_alpha);
+        cr.arc(right_cursor - 4.0, y + h * 0.5, 4.0, 0.0, 2.0 * PI);
+        let _ = cr.fill();
     }
 }
 
@@ -583,17 +583,23 @@ fn draw_expanded_hub(
     } else {
         now.format("%I:%M:%S %p").to_string()
     };
-    let date_str = now.format("%A, %d %b").to_string();
+    let date_str = match ctx.sys_stats.battery_pct {
+        Some(bat) => {
+            let icon = if ctx.sys_stats.battery_charging { "⚡" } else { "🔋" };
+            format!("{}  ·  {} {}%", now.format("%A, %d %b"), icon, bat)
+        }
+        None => now.format("%A, %d %b").to_string(),
+    };
 
     cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
-    draw_text_aligned(cr, &big_clock, x + 22.0, y + 16.0, 210.0, 32.0, "Sans Bold 17", pango::Alignment::Left, true);
+    draw_text_aligned(cr, &big_clock, x + 22.0, y + 14.0, 230.0, 30.0, "Sans Bold 16", pango::Alignment::Left, true);
 
     cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
-    draw_text_aligned(cr, &date_str, x + 22.0, y + 48.0, 210.0, 18.0, "Sans 9.5", pango::Alignment::Left, false);
+    draw_text_aligned(cr, &date_str, x + 22.0, y + 46.0, 240.0, 18.0, "Sans 9.5", pango::Alignment::Left, false);
 
     // Settings pill button
     let set_x = x + w - 104.0;
-    let set_y = y + 20.0;
+    let set_y = y + 18.0;
     rounded_rect(cr, set_x, set_y, 84.0, 28.0, 14.0);
     cr.set_source_rgba(tr, tg, tb, 0.12 * ctx.content_alpha);
     let _ = cr.fill();
@@ -608,7 +614,7 @@ fn draw_expanded_hub(
     });
 
     // Interactive Volume row
-    let vol_y = y + 82.0;
+    let vol_y = y + 74.0;
     let mute_x = x + 22.0;
     let vol_icon = if ctx.volume_muted || ctx.volume_percent == 0 { "🔇" } else { "🔊" };
     cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
@@ -623,52 +629,107 @@ fn draw_expanded_hub(
 
     let bar_x = x + 52.0;
     let bar_w = w - 122.0;
-    let bar_h = 8.0;
-    let bar_y = vol_y + 8.0;
-    rounded_rect(cr, bar_x, bar_y, bar_w, bar_h, 4.0);
+    let bar_h = 7.0;
+    let bar_y = vol_y + 8.5;
+    rounded_rect(cr, bar_x, bar_y, bar_w, bar_h, 3.5);
     cr.set_source_rgba(tr, tg, tb, 0.14 * ctx.content_alpha);
     let _ = cr.fill();
 
     let fill_frac = if ctx.volume_muted { 0.0 } else { (ctx.volume_percent as f64 / 100.0).clamp(0.0, 1.0) };
     if fill_frac > 0.01 {
-        rounded_rect(cr, bar_x, bar_y, (bar_w * fill_frac).max(8.0), bar_h, 4.0);
+        rounded_rect(cr, bar_x, bar_y, (bar_w * fill_frac).max(7.0), bar_h, 3.5);
         cr.set_source_rgba(ar, ag, ab, 0.95 * ctx.content_alpha);
         let _ = cr.fill();
     }
     hits.push(HitRegion {
         x: bar_x,
-        y: vol_y - 4.0,
+        y: vol_y - 3.0,
         w: bar_w,
-        h: 32.0,
-        action: HitAction::SetVolume(0.0), // exact X computed in click handler
+        h: 28.0,
+        action: HitAction::SetVolume(0.0),
     });
 
     cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
     draw_text_aligned(cr, &format!("{}%", ctx.volume_percent), x + w - 62.0, vol_y, 40.0, 24.0, "Sans Bold 9", pango::Alignment::Right, true);
 
-    // Pomodoro / Quick Timer pill at bottom
-    let bot_y = y + h - 44.0;
-    let timer_btn_x = x + 22.0;
-    let timer_label = match ctx.timer_remaining_secs {
-        Some(rem) => format!("⏱ {:02}:{:02} (Stop)", rem / 60, rem % 60),
-        None => "⏱ Timer 25m".to_string(),
-    };
-    rounded_rect(cr, timer_btn_x, bot_y, 150.0, 28.0, 14.0);
+    // Interactive Brightness row
+    let bri_y = y + 108.0;
+    let bri_pct = ctx.sys_stats.brightness_pct.unwrap_or(80);
+    cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
+    draw_text_aligned(cr, "☀", mute_x, bri_y, 24.0, 24.0, "Sans 11", pango::Alignment::Center, true);
+
+    let bri_bar_y = bri_y + 8.5;
+    rounded_rect(cr, bar_x, bri_bar_y, bar_w, bar_h, 3.5);
+    cr.set_source_rgba(tr, tg, tb, 0.14 * ctx.content_alpha);
+    let _ = cr.fill();
+
+    let bri_frac = (bri_pct as f64 / 100.0).clamp(0.05, 1.0);
+    rounded_rect(cr, bar_x, bri_bar_y, (bar_w * bri_frac).max(7.0), bar_h, 3.5);
+    cr.set_source_rgba(1.0, 0.80, 0.30, 0.92 * ctx.content_alpha);
+    let _ = cr.fill();
+    hits.push(HitRegion {
+        x: bar_x,
+        y: bri_y - 3.0,
+        w: bar_w,
+        h: 28.0,
+        action: HitAction::SetBrightness(0.0),
+    });
+
+    cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
+    draw_text_aligned(cr, &format!("{}%", bri_pct), x + w - 62.0, bri_y, 40.0, 24.0, "Sans Bold 9", pango::Alignment::Right, true);
+
+    // Bottom utility bar: CPU/RAM live stats + DND toggle + Area Screenshot
+    let bot_y = y + h - 42.0;
+
+    // CPU & RAM pill
+    let stats_w = 138.0;
+    rounded_rect(cr, x + 20.0, bot_y, stats_w, 28.0, 14.0);
+    cr.set_source_rgba(tr, tg, tb, 0.08 * ctx.content_alpha);
+    let _ = cr.fill();
+    cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
+    let stats_str = format!("CPU {}% · RAM {}%", ctx.sys_stats.cpu_pct, ctx.sys_stats.ram_pct);
+    draw_text_aligned(cr, &stats_str, x + 20.0, bot_y, stats_w, 28.0, "Sans Bold 8.5", pango::Alignment::Center, true);
+
+    // Do Not Disturb (DND) button
+    let dnd_x = x + 166.0;
+    let dnd_w = 100.0;
+    rounded_rect(cr, dnd_x, bot_y, dnd_w, 28.0, 14.0);
+    if ctx.dnd_active {
+        cr.set_source_rgba(0.62, 0.42, 1.0, 0.28 * ctx.content_alpha);
+    } else {
+        cr.set_source_rgba(tr, tg, tb, 0.10 * ctx.content_alpha);
+    }
+    let _ = cr.fill();
+    if ctx.dnd_active {
+        cr.set_source_rgba(0.84, 0.72, 1.0, ctx.content_alpha);
+    } else {
+        cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
+    }
+    let dnd_lbl = if ctx.dnd_active { "🌙 DND On" } else { "🌙 DND" };
+    draw_text_aligned(cr, dnd_lbl, dnd_x, bot_y, dnd_w, 28.0, "Sans Bold 8.5", pango::Alignment::Center, true);
+    hits.push(HitRegion {
+        x: dnd_x,
+        y: bot_y,
+        w: dnd_w,
+        h: 28.0,
+        action: HitAction::ToggleDnd,
+    });
+
+    // Quick Area Screenshot button
+    let shot_x = x + 274.0;
+    let shot_w = w - 294.0;
+    rounded_rect(cr, shot_x, bot_y, shot_w, 28.0, 14.0);
     cr.set_source_rgba(ar, ag, ab, 0.20 * ctx.content_alpha);
     let _ = cr.fill();
     cr.set_source_rgba(ar, ag, ab, ctx.content_alpha);
-    draw_text_aligned(cr, &timer_label, timer_btn_x, bot_y, 150.0, 28.0, "Sans Bold 9", pango::Alignment::Center, true);
+    draw_text_aligned(cr, "📸 Captura", shot_x, bot_y, shot_w, 28.0, "Sans Bold 8.5", pango::Alignment::Center, true);
     hits.push(HitRegion {
-        x: timer_btn_x,
+        x: shot_x,
         y: bot_y,
-        w: 150.0,
+        w: shot_w,
         h: 28.0,
-        action: HitAction::ToggleTimer,
+        action: HitAction::TakeScreenshot,
     });
-
-    // Theme badge on bottom right
-    cr.set_source_rgba(sr, sg, sb, 0.75 * ctx.content_alpha);
-    draw_text_aligned(cr, ctx.config.theme.as_str(), x + 180.0, bot_y, w - 202.0, 28.0, "Sans 8.5", pango::Alignment::Right, true);
 }
 
 fn draw_mini_art(
