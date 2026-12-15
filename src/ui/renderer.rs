@@ -1,0 +1,682 @@
+use crate::config::Config;
+use crate::state::{IslandMode, MediaInfo, NotificationInfo};
+use chrono::Local;
+use std::f64::consts::PI;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HitAction {
+    PrevTrack,
+    PlayPause,
+    NextTrack,
+    DismissNotification,
+    OpenSettings,
+    ToggleTimer,
+    ToggleMute,
+    SetVolume(f64), // 0.0..=1.0
+    ToggleExpand,
+}
+
+#[derive(Debug, Clone)]
+pub struct HitRegion {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub action: HitAction,
+}
+
+impl HitRegion {
+    pub fn contains(&self, px: f64, py: f64) -> bool {
+        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
+    }
+}
+
+#[allow(dead_code)]
+pub struct RenderContext<'a> {
+    pub canvas_w: f64,
+    pub canvas_h: f64,
+    pub pill_w: f64,
+    pub pill_h: f64,
+    pub corner_r: f64,
+    pub mode: &'a IslandMode,
+    pub config: &'a Config,
+    pub media: Option<&'a MediaInfo>,
+    pub art_surface: Option<&'a cairo::ImageSurface>,
+    pub notification: Option<&'a NotificationInfo>,
+    pub volume_percent: u8,
+    pub volume_muted: bool,
+    pub mic_active: bool,
+    pub timer_remaining_secs: Option<u64>,
+    pub anim_time: f64,
+    pub content_alpha: f64,
+}
+
+pub fn target_dimensions(
+    mode: &IslandMode,
+    media: Option<&MediaInfo>,
+    mic_active: bool,
+    timer_running: bool,
+    config: &Config,
+) -> (f64, f64, f64) {
+    match mode {
+        IslandMode::Compact => {
+            let mut w: f64 = if config.clock_show_seconds {
+                122.0
+            } else {
+                96.0
+            };
+            if !config.clock_24h {
+                w += 22.0;
+            }
+            if config.enable_music && media.is_some() {
+                w += 64.0;
+            }
+            if config.enable_mic_indicator && mic_active {
+                w += 18.0;
+            }
+            if timer_running {
+                w += 52.0;
+            }
+            (w.clamp(96.0, 270.0), 36.0, 18.0)
+        }
+        IslandMode::VolumeOsd => (240.0, 46.0, 23.0),
+        IslandMode::Notification => (370.0, 88.0, 28.0),
+        IslandMode::Call => (380.0, 92.0, 30.0),
+        IslandMode::ExpandedMusic => (390.0, 148.0, 34.0),
+        IslandMode::ExpandedHub => (380.0, 172.0, 34.0),
+    }
+}
+
+pub fn draw_island(cr: &cairo::Context, ctx: &RenderContext) -> Vec<HitRegion> {
+    let mut hits = Vec::new();
+    let palette = ctx.config.resolved_palette();
+
+    let x = (ctx.canvas_w - ctx.pill_w) * 0.5;
+    let y = 10.0; // Top shadow padding inside transparent window
+    let w = ctx.pill_w;
+    let h = ctx.pill_h;
+    let r = ctx.corner_r.min(h * 0.5).min(w * 0.5);
+
+    // 1. Soft multi-layered drop shadow
+    for (spread, alpha) in [(8.0, 0.14), (4.0, 0.18), (1.5, 0.22)] {
+        rounded_rect(cr, x - spread * 0.3, y + spread * 0.5, w + spread * 0.6, h + spread * 0.6, r + spread * 0.3);
+        cr.set_source_rgba(0.0, 0.0, 0.0, alpha);
+        let _ = cr.fill();
+    }
+
+    // 2. Adaptive ambient glow (album art or call pulse)
+    let glow_rgb = if *ctx.mode == IslandMode::Call {
+        Some([0.20, 0.88, 0.45])
+    } else if ctx.config.adaptive_album_glow {
+        ctx.media.and_then(|m| m.accent_rgb)
+    } else {
+        None
+    };
+
+    if let Some([gr, gg, gb]) = glow_rgb {
+        let pulse = if *ctx.mode == IslandMode::Call {
+            0.16 + 0.10 * (ctx.anim_time * 4.5).sin()
+        } else {
+            0.12
+        };
+        rounded_rect(cr, x - 3.0, y - 1.0, w + 6.0, h + 4.0, r + 3.0);
+        cr.set_source_rgba(gr, gg, gb, pulse);
+        let _ = cr.fill();
+    }
+
+    // 3. Glass body background
+    rounded_rect(cr, x, y, w, h, r);
+    let grad = cairo::LinearGradient::new(x, y, x, y + h);
+    let [br, bg, bb, ba] = palette.bg;
+    grad.add_color_stop_rgba(0.0, (br + 0.05).min(1.0), (bg + 0.05).min(1.0), (bb + 0.07).min(1.0), ba);
+    grad.add_color_stop_rgba(0.5, br, bg, bb, ba);
+    grad.add_color_stop_rgba(1.0, (br * 0.85).max(0.0), (bg * 0.85).max(0.0), (bb * 0.90).max(0.0), (ba + 0.06).min(1.0));
+    let _ = cr.set_source(&grad);
+    let _ = cr.fill_preserve();
+
+    // Inner liquid tint sheen
+    let [ir, ig, ib, ia] = palette.inner_tint;
+    let sheen = cairo::RadialGradient::new(x + w * 0.3, y + h * 0.15, 4.0, x + w * 0.4, y + h * 0.3, w * 0.8);
+    sheen.add_color_stop_rgba(0.0, ir, ig, ib, ia * 1.8);
+    sheen.add_color_stop_rgba(1.0, ir, ig, ib, 0.0);
+    let _ = cr.set_source(&sheen);
+    let _ = cr.fill_preserve();
+
+    // Specular Liquid Glass rim stroke
+    let rim = cairo::LinearGradient::new(x, y, x, y + h);
+    let [st_r, st_g, st_b, st_a] = palette.specular_top;
+    let [sb_r, sb_g, sb_b, sb_a] = palette.specular_bottom;
+    rim.add_color_stop_rgba(0.0, st_r, st_g, st_b, st_a);
+    rim.add_color_stop_rgba(0.35, st_r, st_g, st_b, st_a * 0.25);
+    rim.add_color_stop_rgba(1.0, sb_r, sb_g, sb_b, sb_a);
+    let _ = cr.set_source(&rim);
+    cr.set_line_width(1.15);
+    let _ = cr.stroke();
+
+    // Clip content inside pill
+    cr.save().ok();
+    rounded_rect(cr, x + 1.0, y + 1.0, (w - 2.0).max(1.0), (h - 2.0).max(1.0), (r - 1.0).max(1.0));
+    cr.clip();
+
+    match ctx.mode {
+        IslandMode::Compact => draw_compact(cr, ctx, x, y, w, h, &palette),
+        IslandMode::VolumeOsd => draw_volume_osd(cr, ctx, x, y, w, h, &palette),
+        IslandMode::Notification => draw_notification(cr, ctx, x, y, w, h, &palette, &mut hits),
+        IslandMode::Call => draw_call(cr, ctx, x, y, w, h, &palette, &mut hits),
+        IslandMode::ExpandedMusic => draw_expanded_music(cr, ctx, x, y, w, h, &palette, &mut hits),
+        IslandMode::ExpandedHub => draw_expanded_hub(cr, ctx, x, y, w, h, &palette, &mut hits),
+    }
+
+    cr.restore().ok();
+
+    // Fallback toggle region for clicking the pill itself
+    hits.push(HitRegion {
+        x,
+        y,
+        w,
+        h,
+        action: HitAction::ToggleExpand,
+    });
+
+    hits
+}
+
+fn draw_compact(
+    cr: &cairo::Context,
+    ctx: &RenderContext,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    palette: &crate::config::ThemePalette,
+) {
+    let clock_str = format_clock(ctx.config);
+    let mut left_cursor = x + 14.0;
+
+    // Optional mini album art on left
+    if ctx.config.enable_music && ctx.media.is_some() {
+        let art_sz = 22.0;
+        let ay = y + (h - art_sz) * 0.5;
+        draw_mini_art(cr, ctx.art_surface, left_cursor, ay, art_sz, 6.0, palette.accent);
+        left_cursor += art_sz + 8.0;
+    }
+
+    // Always-visible Clock
+    let [tr, tg, tb, ta] = palette.text_primary;
+    cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
+    draw_text_aligned(cr, &clock_str, left_cursor, y, w - (left_cursor - x) - 12.0, h, "Sans Bold 10.5", pango::Alignment::Left, true);
+
+    let mut right_cursor = x + w - 14.0;
+
+    // Mic active privacy dot
+    if ctx.config.enable_mic_indicator && ctx.mic_active {
+        let pulse = 0.7 + 0.3 * (ctx.anim_time * 5.0).sin();
+        cr.set_source_rgba(1.0, 0.56, 0.14, pulse * ctx.content_alpha);
+        cr.arc(right_cursor - 4.0, y + h * 0.5, 4.0, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+        right_cursor -= 16.0;
+    }
+
+    // Live audio bars when music is active
+    if ctx.config.enable_music {
+        if let Some(media) = ctx.media {
+            let [ar, ag, ab] = media.accent_rgb.unwrap_or(palette.accent);
+            let bar_w = 2.6;
+            let gap = 2.4;
+            let total_bw = 4.0 * bar_w + 3.0 * gap;
+            let bx0 = right_cursor - total_bw;
+            for i in 0..4 {
+                let bh = if media.playing {
+                    let phase = ctx.anim_time * 7.5 + i as f64 * 1.35;
+                    5.0 + 9.0 * (0.5 + 0.5 * phase.sin())
+                } else {
+                    4.0
+                };
+                let by = y + (h - bh) * 0.5;
+                rounded_rect(cr, bx0 + i as f64 * (bar_w + gap), by, bar_w, bh, 1.3);
+                cr.set_source_rgba(ar, ag, ab, 0.95 * ctx.content_alpha);
+                let _ = cr.fill();
+            }
+            right_cursor = bx0 - 8.0;
+        }
+    }
+
+    // Timer badge if active
+    if let Some(rem) = ctx.timer_remaining_secs {
+        let mins = rem / 60;
+        let secs = rem % 60;
+        let t_str = format!("{:02}:{:02}", mins, secs);
+        let [ar, ag, ab] = palette.accent;
+        cr.set_source_rgba(ar, ag, ab, ctx.content_alpha);
+        draw_text_aligned(cr, &t_str, right_cursor - 46.0, y, 46.0, h, "Sans Bold 9", pango::Alignment::Right, true);
+    }
+}
+
+fn draw_volume_osd(
+    cr: &cairo::Context,
+    ctx: &RenderContext,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    palette: &crate::config::ThemePalette,
+) {
+    let [tr, tg, tb, ta] = palette.text_primary;
+    let [ar, ag, ab] = palette.accent;
+    let label = if ctx.volume_muted {
+        "Muted".to_string()
+    } else {
+        format!("Vol {}%", ctx.volume_percent)
+    };
+    cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
+    draw_text_aligned(cr, &label, x + 16.0, y, 76.0, h, "Sans Bold 9.5", pango::Alignment::Left, true);
+
+    let bar_x = x + 92.0;
+    let bar_w = w - 108.0;
+    let bar_h = 7.0;
+    let bar_y = y + (h - bar_h) * 0.5;
+
+    rounded_rect(cr, bar_x, bar_y, bar_w, bar_h, 3.5);
+    cr.set_source_rgba(tr, tg, tb, 0.16 * ctx.content_alpha);
+    let _ = cr.fill();
+
+    let fill_frac = if ctx.volume_muted {
+        0.0
+    } else {
+        (ctx.volume_percent as f64 / 100.0).clamp(0.0, 1.0)
+    };
+    if fill_frac > 0.01 {
+        rounded_rect(cr, bar_x, bar_y, (bar_w * fill_frac).max(7.0), bar_h, 3.5);
+        cr.set_source_rgba(ar, ag, ab, 0.95 * ctx.content_alpha);
+        let _ = cr.fill();
+    }
+}
+
+fn draw_notification(
+    cr: &cairo::Context,
+    ctx: &RenderContext,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    palette: &crate::config::ThemePalette,
+    hits: &mut Vec<HitRegion>,
+) {
+    let Some(n) = ctx.notification else { return };
+    let [tr, tg, tb, ta] = palette.text_primary;
+    let [sr, sg, sb, sa] = palette.text_secondary;
+    let [ar, ag, ab] = palette.accent;
+
+    // App badge circle
+    let badge_r = 18.0;
+    let cx = x + 32.0;
+    let cy = y + h * 0.5;
+    cr.set_source_rgba(ar, ag, ab, 0.22 * ctx.content_alpha);
+    cr.arc(cx, cy, badge_r, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+
+    let initial = n.app_name.chars().next().unwrap_or('N').to_uppercase().to_string();
+    cr.set_source_rgba(ar, ag, ab, ctx.content_alpha);
+    draw_text_aligned(cr, &initial, cx - badge_r, cy - badge_r, badge_r * 2.0, badge_r * 2.0, "Sans Bold 13", pango::Alignment::Center, true);
+
+    let text_x = x + 60.0;
+    let text_w = w - 98.0;
+    cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
+    draw_text_aligned(cr, &n.app_name, text_x, y + 12.0, text_w, 16.0, "Sans Bold 8.5", pango::Alignment::Left, false);
+
+    cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
+    draw_text_aligned(cr, &n.summary, text_x, y + 29.0, text_w, 20.0, "Sans Bold 10.5", pango::Alignment::Left, false);
+
+    cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
+    draw_text_aligned(cr, &n.body, text_x, y + 51.0, text_w, 22.0, "Sans 9.5", pango::Alignment::Left, false);
+
+    // Close button
+    let close_x = x + w - 34.0;
+    let close_y = y + 12.0;
+    cr.set_source_rgba(sr, sg, sb, 0.7 * ctx.content_alpha);
+    draw_text_aligned(cr, "✕", close_x, close_y, 22.0, 22.0, "Sans Bold 10", pango::Alignment::Center, true);
+    hits.push(HitRegion {
+        x: close_x - 4.0,
+        y: close_y - 4.0,
+        w: 30.0,
+        h: 30.0,
+        action: HitAction::DismissNotification,
+    });
+}
+
+fn draw_call(
+    cr: &cairo::Context,
+    ctx: &RenderContext,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    palette: &crate::config::ThemePalette,
+    hits: &mut Vec<HitRegion>,
+) {
+    let Some(n) = ctx.notification else { return };
+    let [tr, tg, tb, ta] = palette.text_primary;
+    let [sr, sg, sb, sa] = palette.text_secondary;
+
+    let pulse = 0.5 + 0.5 * (ctx.anim_time * 5.0).sin();
+    let cx = x + 34.0;
+    let cy = y + h * 0.5;
+    cr.set_source_rgba(0.18, 0.85, 0.45, (0.25 + 0.25 * pulse) * ctx.content_alpha);
+    cr.arc(cx, cy, 20.0 + 3.0 * pulse, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+
+    cr.set_source_rgba(0.18, 0.88, 0.48, 0.95 * ctx.content_alpha);
+    cr.arc(cx, cy, 16.0, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+
+    cr.set_source_rgba(1.0, 1.0, 1.0, ctx.content_alpha);
+    draw_text_aligned(cr, "☎", cx - 16.0, cy - 16.0, 32.0, 32.0, "Sans Bold 12", pango::Alignment::Center, true);
+
+    let elapsed = n.received_at.elapsed().as_secs();
+    let timer_label = format!("{} · {:02}:{:02}", n.app_name, elapsed / 60, elapsed % 60);
+    cr.set_source_rgba(0.32, 0.92, 0.56, ctx.content_alpha);
+    draw_text_aligned(cr, &timer_label, x + 64.0, y + 16.0, w - 140.0, 18.0, "Sans Bold 9", pango::Alignment::Left, false);
+
+    cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
+    draw_text_aligned(cr, &n.summary, x + 64.0, y + 36.0, w - 140.0, 22.0, "Sans Bold 11", pango::Alignment::Left, false);
+
+    cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
+    draw_text_aligned(cr, &n.body, x + 64.0, y + 58.0, w - 140.0, 18.0, "Sans 9", pango::Alignment::Left, false);
+
+    // Dismiss call pill button
+    let btn_x = x + w - 66.0;
+    let btn_y = y + (h - 34.0) * 0.5;
+    rounded_rect(cr, btn_x, btn_y, 50.0, 34.0, 17.0);
+    cr.set_source_rgba(0.95, 0.25, 0.28, 0.90 * ctx.content_alpha);
+    let _ = cr.fill();
+
+    cr.set_source_rgba(1.0, 1.0, 1.0, ctx.content_alpha);
+    draw_text_aligned(cr, "✕", btn_x, btn_y, 50.0, 34.0, "Sans Bold 11", pango::Alignment::Center, true);
+    hits.push(HitRegion {
+        x: btn_x,
+        y: btn_y,
+        w: 50.0,
+        h: 34.0,
+        action: HitAction::DismissNotification,
+    });
+}
+
+fn draw_expanded_music(
+    cr: &cairo::Context,
+    ctx: &RenderContext,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    palette: &crate::config::ThemePalette,
+    hits: &mut Vec<HitRegion>,
+) {
+    let [tr, tg, tb, ta] = palette.text_primary;
+    let [sr, sg, sb, sa] = palette.text_secondary;
+    let accent = ctx.media.and_then(|m| m.accent_rgb).unwrap_or(palette.accent);
+
+    // Album art
+    let art_sz = 64.0;
+    draw_mini_art(cr, ctx.art_surface, x + 18.0, y + 18.0, art_sz, 14.0, accent);
+
+    // Clock & settings gear at top right
+    let clock_str = format_clock(ctx.config);
+    cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
+    draw_text_aligned(cr, &clock_str, x + w - 110.0, y + 14.0, 68.0, 18.0, "Sans Bold 9", pango::Alignment::Right, true);
+
+    let gear_x = x + w - 36.0;
+    let gear_y = y + 12.0;
+    draw_text_aligned(cr, "⚙", gear_x, gear_y, 22.0, 22.0, "Sans 11", pango::Alignment::Center, true);
+    hits.push(HitRegion {
+        x: gear_x - 4.0,
+        y: gear_y - 4.0,
+        w: 30.0,
+        h: 30.0,
+        action: HitAction::OpenSettings,
+    });
+
+    if let Some(media) = ctx.media {
+        let tx = x + 94.0;
+        let tw = w - 150.0;
+        cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
+        draw_text_aligned(cr, &media.title, tx, y + 22.0, tw, 24.0, "Sans Bold 11.5", pango::Alignment::Left, false);
+
+        cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
+        let artist = if media.artist.is_empty() { "Unknown Artist" } else { &media.artist };
+        draw_text_aligned(cr, artist, tx, y + 48.0, tw, 20.0, "Sans 9.5", pango::Alignment::Left, false);
+
+        // Progress bar
+        let bar_x = x + 18.0;
+        let bar_y = y + 94.0;
+        let bar_w = w - 36.0;
+        rounded_rect(cr, bar_x, bar_y, bar_w, 4.5, 2.25);
+        cr.set_source_rgba(tr, tg, tb, 0.16 * ctx.content_alpha);
+        let _ = cr.fill();
+
+        let frac = if media.length_us > 0 {
+            (media.position_us as f64 / media.length_us as f64).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if frac > 0.01 {
+            rounded_rect(cr, bar_x, bar_y, (bar_w * frac).max(5.0), 4.5, 2.25);
+            cr.set_source_rgba(accent[0], accent[1], accent[2], 0.95 * ctx.content_alpha);
+            let _ = cr.fill();
+        }
+
+        // Media buttons: Prev, Play/Pause, Next
+        let btn_y = y + h - 42.0;
+        let center_x = x + w * 0.5;
+        let play_icon = if media.playing { "⏸" } else { "▶" };
+
+        let buttons = [
+            (center_x - 68.0, "⏮", HitAction::PrevTrack, false),
+            (center_x - 18.0, play_icon, HitAction::PlayPause, true),
+            (center_x + 32.0, "⏭", HitAction::NextTrack, false),
+        ];
+
+        for (bx, icon, action, primary) in buttons {
+            if primary {
+                rounded_rect(cr, bx, btn_y, 36.0, 32.0, 16.0);
+                cr.set_source_rgba(tr, tg, tb, 0.14 * ctx.content_alpha);
+                let _ = cr.fill();
+            }
+            cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
+            draw_text_aligned(cr, icon, bx, btn_y, 36.0, 32.0, "Sans Bold 13", pango::Alignment::Center, true);
+            hits.push(HitRegion {
+                x: bx - 4.0,
+                y: btn_y - 2.0,
+                w: 44.0,
+                h: 36.0,
+                action,
+            });
+        }
+    }
+}
+
+fn draw_expanded_hub(
+    cr: &cairo::Context,
+    ctx: &RenderContext,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    palette: &crate::config::ThemePalette,
+    hits: &mut Vec<HitRegion>,
+) {
+    let [tr, tg, tb, ta] = palette.text_primary;
+    let [sr, sg, sb, sa] = palette.text_secondary;
+    let [ar, ag, ab] = palette.accent;
+
+    let now = Local::now();
+    let big_clock = if ctx.config.clock_24h {
+        now.format("%H:%M:%S").to_string()
+    } else {
+        now.format("%I:%M:%S %p").to_string()
+    };
+    let date_str = now.format("%A, %d %b").to_string();
+
+    cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
+    draw_text_aligned(cr, &big_clock, x + 22.0, y + 16.0, 210.0, 32.0, "Sans Bold 17", pango::Alignment::Left, true);
+
+    cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
+    draw_text_aligned(cr, &date_str, x + 22.0, y + 48.0, 210.0, 18.0, "Sans 9.5", pango::Alignment::Left, false);
+
+    // Settings pill button
+    let set_x = x + w - 104.0;
+    let set_y = y + 20.0;
+    rounded_rect(cr, set_x, set_y, 84.0, 28.0, 14.0);
+    cr.set_source_rgba(tr, tg, tb, 0.12 * ctx.content_alpha);
+    let _ = cr.fill();
+    cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
+    draw_text_aligned(cr, "⚙ Config", set_x, set_y, 84.0, 28.0, "Sans Bold 9", pango::Alignment::Center, true);
+    hits.push(HitRegion {
+        x: set_x,
+        y: set_y,
+        w: 84.0,
+        h: 28.0,
+        action: HitAction::OpenSettings,
+    });
+
+    // Interactive Volume row
+    let vol_y = y + 82.0;
+    let mute_x = x + 22.0;
+    let vol_icon = if ctx.volume_muted || ctx.volume_percent == 0 { "🔇" } else { "🔊" };
+    cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
+    draw_text_aligned(cr, vol_icon, mute_x, vol_y, 24.0, 24.0, "Sans 11", pango::Alignment::Center, true);
+    hits.push(HitRegion {
+        x: mute_x - 4.0,
+        y: vol_y - 4.0,
+        w: 32.0,
+        h: 32.0,
+        action: HitAction::ToggleMute,
+    });
+
+    let bar_x = x + 52.0;
+    let bar_w = w - 122.0;
+    let bar_h = 8.0;
+    let bar_y = vol_y + 8.0;
+    rounded_rect(cr, bar_x, bar_y, bar_w, bar_h, 4.0);
+    cr.set_source_rgba(tr, tg, tb, 0.14 * ctx.content_alpha);
+    let _ = cr.fill();
+
+    let fill_frac = if ctx.volume_muted { 0.0 } else { (ctx.volume_percent as f64 / 100.0).clamp(0.0, 1.0) };
+    if fill_frac > 0.01 {
+        rounded_rect(cr, bar_x, bar_y, (bar_w * fill_frac).max(8.0), bar_h, 4.0);
+        cr.set_source_rgba(ar, ag, ab, 0.95 * ctx.content_alpha);
+        let _ = cr.fill();
+    }
+    hits.push(HitRegion {
+        x: bar_x,
+        y: vol_y - 4.0,
+        w: bar_w,
+        h: 32.0,
+        action: HitAction::SetVolume(0.0), // exact X computed in click handler
+    });
+
+    cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
+    draw_text_aligned(cr, &format!("{}%", ctx.volume_percent), x + w - 62.0, vol_y, 40.0, 24.0, "Sans Bold 9", pango::Alignment::Right, true);
+
+    // Pomodoro / Quick Timer pill at bottom
+    let bot_y = y + h - 44.0;
+    let timer_btn_x = x + 22.0;
+    let timer_label = match ctx.timer_remaining_secs {
+        Some(rem) => format!("⏱ {:02}:{:02} (Stop)", rem / 60, rem % 60),
+        None => "⏱ Timer 25m".to_string(),
+    };
+    rounded_rect(cr, timer_btn_x, bot_y, 150.0, 28.0, 14.0);
+    cr.set_source_rgba(ar, ag, ab, 0.20 * ctx.content_alpha);
+    let _ = cr.fill();
+    cr.set_source_rgba(ar, ag, ab, ctx.content_alpha);
+    draw_text_aligned(cr, &timer_label, timer_btn_x, bot_y, 150.0, 28.0, "Sans Bold 9", pango::Alignment::Center, true);
+    hits.push(HitRegion {
+        x: timer_btn_x,
+        y: bot_y,
+        w: 150.0,
+        h: 28.0,
+        action: HitAction::ToggleTimer,
+    });
+
+    // Theme badge on bottom right
+    cr.set_source_rgba(sr, sg, sb, 0.75 * ctx.content_alpha);
+    draw_text_aligned(cr, ctx.config.theme.as_str(), x + 180.0, bot_y, w - 202.0, 28.0, "Sans 8.5", pango::Alignment::Right, true);
+}
+
+fn draw_mini_art(
+    cr: &cairo::Context,
+    art: Option<&cairo::ImageSurface>,
+    x: f64,
+    y: f64,
+    size: f64,
+    radius: f64,
+    accent: [f64; 3],
+) {
+    cr.save().ok();
+    rounded_rect(cr, x, y, size, size, radius);
+    cr.clip();
+
+    if let Some(surf) = art {
+        let sw = surf.width() as f64;
+        let sh = surf.height() as f64;
+        if sw > 0.0 && sh > 0.0 {
+            cr.translate(x, y);
+            cr.scale(size / sw, size / sh);
+            let _ = cr.set_source_surface(surf, 0.0, 0.0);
+            cr.paint().ok();
+        }
+    } else {
+        cr.set_source_rgba(accent[0], accent[1], accent[2], 0.35);
+        cr.paint().ok();
+    }
+    cr.restore().ok();
+}
+
+fn format_clock(config: &Config) -> String {
+    let now = Local::now();
+    match (config.clock_24h, config.clock_show_seconds) {
+        (true, true) => now.format("%H:%M:%S").to_string(),
+        (true, false) => now.format("%H:%M").to_string(),
+        (false, true) => now.format("%I:%M:%S %p").to_string(),
+        (false, false) => now.format("%I:%M %p").to_string(),
+    }
+}
+
+pub fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -PI * 0.5, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, PI * 0.5);
+    cr.arc(x + r, y + h - r, r, PI * 0.5, PI);
+    cr.arc(x + r, y + r, r, PI, PI * 1.5);
+    cr.close_path();
+}
+
+fn draw_text_aligned(
+    cr: &cairo::Context,
+    text: &str,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    font_desc: &str,
+    align: pango::Alignment,
+    v_center: bool,
+) {
+    let layout = pangocairo::functions::create_layout(cr);
+    let desc = pango::FontDescription::from_string(font_desc);
+    layout.set_font_description(Some(&desc));
+    layout.set_text(text);
+    layout.set_width((w.max(1.0) * pango::SCALE as f64) as i32);
+    layout.set_ellipsize(pango::EllipsizeMode::End);
+    layout.set_alignment(align);
+
+    let (_, text_h) = layout.pixel_size();
+    let ty = if v_center {
+        y + (h - text_h as f64) * 0.5
+    } else {
+        y
+    };
+
+    cr.move_to(x, ty);
+    pangocairo::functions::show_layout(cr, &layout);
+}

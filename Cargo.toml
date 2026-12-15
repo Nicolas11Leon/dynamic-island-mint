@@ -1,0 +1,35 @@
+[package]
+name = "liquid-island"
+version = "0.1.0"
+edition = "2021"
+authors = ["nicomania11"]
+description = "A lightweight, ultra-fluid, customizable Dynamic Island for Linux (X11/GTK3) written in Rust with Liquid Glass aesthetics."
+license = "MIT"
+readme = "README.md"
+keywords = ["linux", "dynamic-island", "gtk", "cinnamon", "x11"]
+categories = ["gui", "os::linux-apis"]
+
+[dependencies]
+gtk = "0.18"
+gdk = "0.18"
+gdk-pixbuf = "0.18"
+cairo-rs = "0.18"
+glib = "0.18"
+pango = "0.18"
+pangocairo = "0.18"
+
+zbus = { version = "4", default-features = false, features = ["tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process", "macros"] }
+
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+chrono = "0.4"
+dirs = "5"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
