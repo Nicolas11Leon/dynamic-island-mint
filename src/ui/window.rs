@@ -7,19 +7,21 @@ use crate::ui::settings::open_settings_window;
 use gdk::prelude::*;
 use gtk::prelude::*;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
 const CANVAS_W: i32 = 440;
-const CANVAS_H: i32 = 210;
+const CANVAS_H: i32 = 220;
 
 struct AppState {
     config: Rc<RefCell<Config>>,
     mode: IslandMode,
-    media: Option<MediaInfo>,
-    art_surface: Option<cairo::ImageSurface>,
+    players: Vec<MediaInfo>,
+    selected_bus: Option<String>,
+    art_cache: HashMap<String, (cairo::ImageSurface, [f64; 3])>,
     notification: Option<NotificationInfo>,
     volume_percent: u8,
     volume_muted: bool,
@@ -37,12 +39,13 @@ struct AppState {
 
 impl AppState {
     fn new(config: Config) -> Self {
-        let (tw, th, tr) = target_dimensions(&IslandMode::Compact, None, false, false, &config);
+        let (tw, th, tr) = target_dimensions(&IslandMode::Compact, None, 0, false, false, &config);
         Self {
             config: Rc::new(RefCell::new(config)),
             mode: IslandMode::Compact,
-            media: None,
-            art_surface: None,
+            players: Vec::new(),
+            selected_bus: None,
+            art_cache: HashMap::new(),
             notification: None,
             volume_percent: 50,
             volume_muted: false,
@@ -59,11 +62,38 @@ impl AppState {
         }
     }
 
+    fn selected_player_index(&self) -> usize {
+        if let Some(ref bus) = self.selected_bus {
+            if let Some(pos) = self.players.iter().position(|p| &p.bus_name == bus) {
+                return pos;
+            }
+        }
+        0
+    }
+
+    fn active_media(&self) -> Option<&MediaInfo> {
+        if self.players.is_empty() {
+            None
+        } else {
+            self.players.get(self.selected_player_index())
+        }
+    }
+
+    fn active_art_surface(&self) -> Option<&cairo::ImageSurface> {
+        let media = self.active_media()?;
+        if media.art_url.is_empty() {
+            return None;
+        }
+        self.art_cache.get(&media.art_url).map(|(surf, _)| surf)
+    }
+
     fn update_targets(&mut self) {
         let cfg = self.config.borrow();
+        let active = self.active_media();
         let (tw, th, tr) = target_dimensions(
             &self.mode,
-            self.media.as_ref(),
+            active,
+            self.players.len(),
             self.mic_active,
             self.timer_end.is_some(),
             &cfg,
@@ -121,7 +151,6 @@ pub fn build_and_run_ui(
     );
     window.add(&drawing_area);
 
-    // Position top-center of primary monitor
     position_window(&window, &state.borrow().config.borrow());
 
     // Draw callback
@@ -136,6 +165,9 @@ pub fn build_and_run_ui(
             let mut s = st.borrow_mut();
             let cfg = s.config.borrow().clone();
             let timer_rem = s.timer_remaining_secs();
+            let sel_idx = s.selected_player_index();
+            let active_media = s.active_media().cloned();
+            let art_surf = s.active_art_surface();
 
             let ctx = RenderContext {
                 canvas_w: CANVAS_W as f64,
@@ -145,8 +177,10 @@ pub fn build_and_run_ui(
                 corner_r: s.r_spring.value,
                 mode: &s.mode,
                 config: &cfg,
-                media: s.media.as_ref(),
-                art_surface: s.art_surface.as_ref(),
+                media: active_media.as_ref(),
+                players: &s.players,
+                selected_player_idx: sel_idx,
+                art_surface: art_surf,
                 notification: s.notification.as_ref(),
                 volume_percent: s.volume_percent,
                 volume_muted: s.volume_muted,
@@ -180,15 +214,32 @@ pub fn build_and_run_ui(
                 .map(|r| (r.action, r.x, r.w));
 
             if let Some((act, rx_x, rx_w)) = action {
+                let target_bus = s
+                    .active_media()
+                    .map(|m| m.bus_name.clone())
+                    .unwrap_or_default();
+
                 match act {
                     HitAction::PrevTrack => {
-                        let _ = cmd_tx.send(MediaCommand::Previous);
+                        if !target_bus.is_empty() {
+                            let _ = cmd_tx.send(MediaCommand::Previous(target_bus));
+                        }
                     }
                     HitAction::PlayPause => {
-                        let _ = cmd_tx.send(MediaCommand::PlayPause);
+                        if !target_bus.is_empty() {
+                            let _ = cmd_tx.send(MediaCommand::PlayPause(target_bus));
+                        }
                     }
                     HitAction::NextTrack => {
-                        let _ = cmd_tx.send(MediaCommand::Next);
+                        if !target_bus.is_empty() {
+                            let _ = cmd_tx.send(MediaCommand::Next(target_bus));
+                        }
+                    }
+                    HitAction::SelectPlayer(idx) => {
+                        if let Some(p) = s.players.get(idx) {
+                            s.selected_bus = Some(p.bus_name.clone());
+                            s.update_targets();
+                        }
                     }
                     HitAction::DismissNotification => {
                         s.notification = None;
@@ -235,7 +286,7 @@ pub fn build_and_run_ui(
                         s.transient_until = None;
                         s.mode = match s.mode {
                             IslandMode::Compact => {
-                                if s.config.borrow().enable_music && s.media.is_some() {
+                                if s.config.borrow().enable_music && !s.players.is_empty() {
                                     IslandMode::ExpandedMusic
                                 } else {
                                     IslandMode::ExpandedHub
@@ -284,22 +335,42 @@ pub fn build_and_run_ui(
             let mut s = st.borrow_mut();
             let mut needs_redraw = false;
 
-            // Drain events from background tokio services
             while let Ok(ev) = rx.try_recv() {
                 match ev {
-                    IslandEvent::MediaUpdated(new_media) => {
-                        let accent = s.media.as_ref().and_then(|m| m.accent_rgb);
-                        s.media = new_media.map(|mut m| {
-                            if m.accent_rgb.is_none() {
-                                m.accent_rgb = accent;
+                    IslandEvent::MediaUpdated(mut new_players) => {
+                        // Detect if a player just started playing so we can smart-focus it
+                        let newly_playing = new_players
+                            .iter()
+                            .find(|np| {
+                                np.playing
+                                    && s.players
+                                        .iter()
+                                        .find(|op| op.bus_name == np.bus_name)
+                                        .is_none_or(|op| !op.playing)
+                            })
+                            .map(|p| p.bus_name.clone());
+
+                        // Apply cached accent colors
+                        for p in &mut new_players {
+                            if let Some((_, accent)) = s.art_cache.get(&p.art_url) {
+                                p.accent_rgb = Some(*accent);
                             }
-                            m
-                        });
-                        if s.media.is_none() {
-                            s.art_surface = None;
-                            if s.mode == IslandMode::ExpandedMusic {
-                                s.mode = IslandMode::Compact;
+                        }
+
+                        s.players = new_players;
+
+                        if let Some(bus) = newly_playing {
+                            s.selected_bus = Some(bus);
+                        } else if let Some(ref cur) = s.selected_bus {
+                            if !s.players.iter().any(|p| &p.bus_name == cur) {
+                                s.selected_bus = s.players.first().map(|p| p.bus_name.clone());
                             }
+                        } else {
+                            s.selected_bus = s.players.first().map(|p| p.bus_name.clone());
+                        }
+
+                        if s.players.is_empty() && s.mode == IslandMode::ExpandedMusic {
+                            s.mode = IslandMode::Compact;
                         }
                         s.update_targets();
                         needs_redraw = true;
@@ -311,11 +382,6 @@ pub fn build_and_run_ui(
                         height,
                         accent_rgb,
                     } => {
-                        if let Some(ref mut m) = s.media {
-                            if m.art_url == url {
-                                m.accent_rgb = Some(accent_rgb);
-                            }
-                        }
                         let stride = (width * 4) as i32;
                         if let Ok(surf) = cairo::ImageSurface::create_for_data(
                             rgba.drain(..).collect::<Vec<u8>>(),
@@ -324,7 +390,15 @@ pub fn build_and_run_ui(
                             height as i32,
                             stride,
                         ) {
-                            s.art_surface = Some(surf);
+                            if s.art_cache.len() > 24 {
+                                s.art_cache.clear();
+                            }
+                            s.art_cache.insert(url.clone(), (surf, accent_rgb));
+                            for p in &mut s.players {
+                                if p.art_url == url {
+                                    p.accent_rgb = Some(accent_rgb);
+                                }
+                            }
                             needs_redraw = true;
                         }
                     }
@@ -367,7 +441,6 @@ pub fn build_and_run_ui(
                 }
             }
 
-            // Expire transient modes (Notifications / Volume OSD)
             if let Some(until) = s.transient_until {
                 if Instant::now() >= until {
                     s.transient_until = None;
@@ -378,7 +451,6 @@ pub fn build_and_run_ui(
                 }
             }
 
-            // Clear expired Pomodoro timer
             if let Some(end) = s.timer_end {
                 if Instant::now() >= end {
                     s.timer_end = None;
@@ -387,7 +459,6 @@ pub fn build_and_run_ui(
                 }
             }
 
-            // Step spring physics
             let now = Instant::now();
             let dt = (now - s.last_frame).as_secs_f64();
             s.last_frame = now;
@@ -405,8 +476,7 @@ pub fn build_and_run_ui(
                 needs_redraw = true;
             }
 
-            // Continuous animation only when playing music, in call, or mic pulsing
-            let continuous_anim = s.media.as_ref().is_some_and(|m| m.playing)
+            let continuous_anim = s.active_media().is_some_and(|m| m.playing)
                 || s.mode == IslandMode::Call
                 || s.mic_active;
 
@@ -425,7 +495,6 @@ pub fn build_and_run_ui(
     }
 
     window.show_all();
-    // Apply initial click-through shape after window is realized
     let s = state.borrow();
     update_input_shape(&window, s.w_spring.value, s.h_spring.value);
 }
@@ -435,13 +504,12 @@ fn position_window(window: &gtk::ApplicationWindow, config: &Config) {
         if let Some(monitor) = display.primary_monitor().or_else(|| display.monitor(0)) {
             let geom = monitor.geometry();
             let x = geom.x() + (geom.width() - CANVAS_W) / 2 + config.horizontal_offset;
-            let y = geom.y() + config.top_margin - 10; // compensate 10px top shadow padding
+            let y = geom.y() + config.top_margin - 10;
             window.move_(x, y);
         }
     }
 }
 
-/// Makes the transparent margin around the pill 100% click-through on X11.
 fn update_input_shape(window: &gtk::ApplicationWindow, pill_w: f64, pill_h: f64) {
     if let Some(gdk_win) = window.window() {
         let x = ((CANVAS_W as f64 - pill_w) * 0.5).floor() as i32;

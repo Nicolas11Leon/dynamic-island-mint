@@ -13,6 +13,7 @@ pub enum IslandMode {
 #[derive(Debug, Clone, Default)]
 pub struct MediaInfo {
     pub bus_name: String,
+    pub player_name: String,
     pub title: String,
     pub artist: String,
     pub art_url: String,
@@ -33,14 +34,14 @@ pub struct NotificationInfo {
 
 #[derive(Debug, Clone)]
 pub enum MediaCommand {
-    PlayPause,
-    Next,
-    Previous,
+    PlayPause(String),
+    Next(String),
+    Previous(String),
 }
 
 #[derive(Debug, Clone)]
 pub enum IslandEvent {
-    MediaUpdated(Option<MediaInfo>),
+    MediaUpdated(Vec<MediaInfo>),
     AlbumArtLoaded {
         url: String,
         rgba: Vec<u8>,

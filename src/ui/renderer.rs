@@ -8,6 +8,7 @@ pub enum HitAction {
     PrevTrack,
     PlayPause,
     NextTrack,
+    SelectPlayer(usize),
     DismissNotification,
     OpenSettings,
     ToggleTimer,
@@ -41,6 +42,8 @@ pub struct RenderContext<'a> {
     pub mode: &'a IslandMode,
     pub config: &'a Config,
     pub media: Option<&'a MediaInfo>,
+    pub players: &'a [MediaInfo],
+    pub selected_player_idx: usize,
     pub art_surface: Option<&'a cairo::ImageSurface>,
     pub notification: Option<&'a NotificationInfo>,
     pub volume_percent: u8,
@@ -54,6 +57,7 @@ pub struct RenderContext<'a> {
 pub fn target_dimensions(
     mode: &IslandMode,
     media: Option<&MediaInfo>,
+    player_count: usize,
     mic_active: bool,
     timer_running: bool,
     config: &Config,
@@ -82,7 +86,10 @@ pub fn target_dimensions(
         IslandMode::VolumeOsd => (240.0, 46.0, 23.0),
         IslandMode::Notification => (370.0, 88.0, 28.0),
         IslandMode::Call => (380.0, 92.0, 30.0),
-        IslandMode::ExpandedMusic => (390.0, 148.0, 34.0),
+        IslandMode::ExpandedMusic => {
+            let h = if player_count > 1 { 174.0 } else { 148.0 };
+            (396.0, h, 34.0)
+        }
         IslandMode::ExpandedHub => (380.0, 172.0, 34.0),
     }
 }
@@ -415,17 +422,79 @@ fn draw_expanded_music(
     let [sr, sg, sb, sa] = palette.text_secondary;
     let accent = ctx.media.and_then(|m| m.accent_rgb).unwrap_or(palette.accent);
 
+    let multi = ctx.players.len() > 1;
+    let content_top = if multi { y + 34.0 } else { y };
+
+    // Multi-player source selector chips
+    if multi {
+        let mut chip_x = x + 16.0;
+        let chip_y = y + 10.0;
+        let chip_h = 22.0;
+        let max_chip_x = x + w - 115.0;
+
+        for (idx, p) in ctx.players.iter().enumerate() {
+            let chip_w = (p.player_name.chars().count() as f64 * 7.2 + 26.0).clamp(62.0, 110.0);
+            if chip_x + chip_w > max_chip_x {
+                break;
+            }
+            let selected = idx == ctx.selected_player_idx;
+            rounded_rect(cr, chip_x, chip_y, chip_w, chip_h, 11.0);
+            if selected {
+                cr.set_source_rgba(accent[0], accent[1], accent[2], 0.28 * ctx.content_alpha);
+            } else {
+                cr.set_source_rgba(tr, tg, tb, 0.08 * ctx.content_alpha);
+            }
+            let _ = cr.fill();
+
+            // Playing indicator dot
+            if p.playing {
+                cr.set_source_rgba(0.24, 0.90, 0.52, 0.95 * ctx.content_alpha);
+            } else {
+                cr.set_source_rgba(sr, sg, sb, 0.45 * ctx.content_alpha);
+            }
+            cr.arc(chip_x + 10.0, chip_y + chip_h * 0.5, 3.0, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+
+            if selected {
+                cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
+            } else {
+                cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
+            }
+            draw_text_aligned(
+                cr,
+                &p.player_name,
+                chip_x + 16.0,
+                chip_y,
+                chip_w - 20.0,
+                chip_h,
+                "Sans Bold 8",
+                pango::Alignment::Left,
+                true,
+            );
+
+            hits.push(HitRegion {
+                x: chip_x,
+                y: chip_y - 2.0,
+                w: chip_w,
+                h: chip_h + 4.0,
+                action: HitAction::SelectPlayer(idx),
+            });
+
+            chip_x += chip_w + 6.0;
+        }
+    }
+
     // Album art
     let art_sz = 64.0;
-    draw_mini_art(cr, ctx.art_surface, x + 18.0, y + 18.0, art_sz, 14.0, accent);
+    draw_mini_art(cr, ctx.art_surface, x + 18.0, content_top + 16.0, art_sz, 14.0, accent);
 
     // Clock & settings gear at top right
     let clock_str = format_clock(ctx.config);
     cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
-    draw_text_aligned(cr, &clock_str, x + w - 110.0, y + 14.0, 68.0, 18.0, "Sans Bold 9", pango::Alignment::Right, true);
+    draw_text_aligned(cr, &clock_str, x + w - 110.0, y + 12.0, 68.0, 18.0, "Sans Bold 9", pango::Alignment::Right, true);
 
     let gear_x = x + w - 36.0;
-    let gear_y = y + 12.0;
+    let gear_y = y + 10.0;
     draw_text_aligned(cr, "⚙", gear_x, gear_y, 22.0, 22.0, "Sans 11", pango::Alignment::Center, true);
     hits.push(HitRegion {
         x: gear_x - 4.0,
@@ -437,17 +506,17 @@ fn draw_expanded_music(
 
     if let Some(media) = ctx.media {
         let tx = x + 94.0;
-        let tw = w - 150.0;
+        let tw = if multi { w - 114.0 } else { w - 150.0 };
         cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
-        draw_text_aligned(cr, &media.title, tx, y + 22.0, tw, 24.0, "Sans Bold 11.5", pango::Alignment::Left, false);
+        draw_text_aligned(cr, &media.title, tx, content_top + 20.0, tw, 24.0, "Sans Bold 11.5", pango::Alignment::Left, false);
 
         cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
-        let artist = if media.artist.is_empty() { "Unknown Artist" } else { &media.artist };
-        draw_text_aligned(cr, artist, tx, y + 48.0, tw, 20.0, "Sans 9.5", pango::Alignment::Left, false);
+        let artist = if media.artist.is_empty() { &media.player_name } else { &media.artist };
+        draw_text_aligned(cr, artist, tx, content_top + 46.0, tw, 20.0, "Sans 9.5", pango::Alignment::Left, false);
 
         // Progress bar
         let bar_x = x + 18.0;
-        let bar_y = y + 94.0;
+        let bar_y = content_top + 92.0;
         let bar_w = w - 36.0;
         rounded_rect(cr, bar_x, bar_y, bar_w, 4.5, 2.25);
         cr.set_source_rgba(tr, tg, tb, 0.16 * ctx.content_alpha);
@@ -465,7 +534,7 @@ fn draw_expanded_music(
         }
 
         // Media buttons: Prev, Play/Pause, Next
-        let btn_y = y + h - 42.0;
+        let btn_y = y + h - 40.0;
         let center_x = x + w * 0.5;
         let play_icon = if media.playing { "⏸" } else { "▶" };
 

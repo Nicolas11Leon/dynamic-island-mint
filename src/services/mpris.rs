@@ -1,6 +1,6 @@
 use crate::state::{IslandEvent, MediaCommand, MediaInfo};
 use image::imageops::FilterType;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -15,35 +15,21 @@ pub async fn run_mpris_service(
         return;
     };
 
-    let mut last_art_url = String::new();
-    let mut active_bus = String::new();
+    let mut fetched_art_urls: HashSet<String> = HashSet::new();
 
     loop {
-        // Process any pending media control commands immediately
         while let Ok(cmd) = cmd_rx.try_recv() {
-            if !active_bus.is_empty() {
-                let method = match cmd {
-                    MediaCommand::PlayPause => "PlayPause",
-                    MediaCommand::Next => "Next",
-                    MediaCommand::Previous => "Previous",
-                };
-                let _ = conn
-                    .call_method(
-                        Some(active_bus.as_str()),
-                        "/org/mpris/MediaPlayer2",
-                        Some("org.mpris.MediaPlayer2.Player"),
-                        method,
-                        &(),
-                    )
-                    .await;
-            }
+            execute_media_command(&conn, cmd).await;
         }
 
-        let media = fetch_best_player(&conn).await;
-        if let Some(ref info) = media {
-            active_bus = info.bus_name.clone();
-            if !info.art_url.is_empty() && info.art_url != last_art_url {
-                last_art_url = info.art_url.clone();
+        let players = fetch_all_players(&conn).await;
+        for info in &players {
+            if !info.art_url.is_empty() && !fetched_art_urls.contains(&info.art_url) {
+                fetched_art_urls.insert(info.art_url.clone());
+                if fetched_art_urls.len() > 30 {
+                    fetched_art_urls.clear();
+                    fetched_art_urls.insert(info.art_url.clone());
+                }
                 let url = info.art_url.clone();
                 let tx_art = tx.clone();
                 tokio::task::spawn_blocking(move || {
@@ -58,39 +44,40 @@ pub async fn run_mpris_service(
                     }
                 });
             }
-        } else {
-            active_bus.clear();
-            last_art_url.clear();
         }
 
-        let _ = tx.send(IslandEvent::MediaUpdated(media));
+        let _ = tx.send(IslandEvent::MediaUpdated(players));
 
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_millis(800)) => {}
             Some(cmd) = cmd_rx.recv() => {
-                if !active_bus.is_empty() {
-                    let method = match cmd {
-                        MediaCommand::PlayPause => "PlayPause",
-                        MediaCommand::Next => "Next",
-                        MediaCommand::Previous => "Previous",
-                    };
-                    let _ = conn
-                        .call_method(
-                            Some(active_bus.as_str()),
-                            "/org/mpris/MediaPlayer2",
-                            Some("org.mpris.MediaPlayer2.Player"),
-                            method,
-                            &(),
-                        )
-                        .await;
-                }
+                execute_media_command(&conn, cmd).await;
             }
         }
     }
 }
 
-async fn fetch_best_player(conn: &Connection) -> Option<MediaInfo> {
-    let reply = conn
+async fn execute_media_command(conn: &Connection, cmd: MediaCommand) {
+    let (bus, method) = match cmd {
+        MediaCommand::PlayPause(b) => (b, "PlayPause"),
+        MediaCommand::Next(b) => (b, "Next"),
+        MediaCommand::Previous(b) => (b, "Previous"),
+    };
+    if !bus.is_empty() {
+        let _ = conn
+            .call_method(
+                Some(bus.as_str()),
+                "/org/mpris/MediaPlayer2",
+                Some("org.mpris.MediaPlayer2.Player"),
+                method,
+                &(),
+            )
+            .await;
+    }
+}
+
+async fn fetch_all_players(conn: &Connection) -> Vec<MediaInfo> {
+    let Ok(reply) = conn
         .call_method(
             Some("org.freedesktop.DBus"),
             "/org/freedesktop/DBus",
@@ -99,43 +86,43 @@ async fn fetch_best_player(conn: &Connection) -> Option<MediaInfo> {
             &(),
         )
         .await
-        .ok()?;
+    else {
+        return Vec::new();
+    };
 
-    let names: Vec<String> = reply.body().deserialize().ok()?;
-    let players: Vec<String> = names
+    let Ok(names) = reply.body().deserialize::<Vec<String>>() else {
+        return Vec::new();
+    };
+
+    let mut buses: Vec<String> = names
         .into_iter()
         .filter(|n| n.starts_with("org.mpris.MediaPlayer2."))
         .collect();
+    buses.sort();
 
-    if players.is_empty() {
-        return None;
-    }
-
-    let mut fallback: Option<MediaInfo> = None;
-
-    for bus in players {
+    let mut players = Vec::new();
+    for bus in buses {
         if let Some(info) = query_player(conn, &bus).await {
-            if info.playing {
-                return Some(info);
-            }
-            if fallback.is_none() && !info.title.is_empty() {
-                fallback = Some(info);
-            }
+            players.push(info);
         }
     }
 
-    fallback
+    // Playing sources first, then paused, preserving stable order
+    players.sort_by(|a, b| b.playing.cmp(&a.playing));
+    players
 }
 
 async fn query_player(conn: &Connection, bus: &str) -> Option<MediaInfo> {
-    let status = get_prop::<String>(conn, bus, "PlaybackStatus")
+    let status = get_prop::<String>(conn, bus, "org.mpris.MediaPlayer2.Player", "PlaybackStatus")
         .await
         .unwrap_or_else(|| "Stopped".to_string());
     if status == "Stopped" {
         return None;
     }
 
-    let position_us = get_prop::<i64>(conn, bus, "Position").await.unwrap_or(0);
+    let position_us = get_prop::<i64>(conn, bus, "org.mpris.MediaPlayer2.Player", "Position")
+        .await
+        .unwrap_or(0);
 
     let meta_reply = conn
         .call_method(
@@ -156,12 +143,15 @@ async fn query_player(conn: &Connection, bus: &str) -> Option<MediaInfo> {
         return None;
     }
 
+    let identity = get_prop::<String>(conn, bus, "org.mpris.MediaPlayer2", "Identity").await;
+    let player_name = friendly_player_name(bus, identity.as_deref());
     let artist = extract_artist(&meta_dict).unwrap_or_default();
     let art_url = extract_str(&meta_dict, "mpris:artUrl").unwrap_or_default();
     let length_us = extract_i64(&meta_dict, "mpris:length").unwrap_or(0);
 
     Some(MediaInfo {
         bus_name: bus.to_string(),
+        player_name,
         title,
         artist,
         art_url,
@@ -172,7 +162,31 @@ async fn query_player(conn: &Connection, bus: &str) -> Option<MediaInfo> {
     })
 }
 
-async fn get_prop<T>(conn: &Connection, bus: &str, prop: &str) -> Option<T>
+fn friendly_player_name(bus: &str, identity: Option<&str>) -> String {
+    if let Some(id) = identity {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() {
+            return trimmed
+                .split_whitespace()
+                .next()
+                .unwrap_or(trimmed)
+                .to_string();
+        }
+    }
+    let raw = bus
+        .strip_prefix("org.mpris.MediaPlayer2.")
+        .unwrap_or(bus)
+        .split('.')
+        .next()
+        .unwrap_or("Audio");
+    let mut chars = raw.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => "Audio".to_string(),
+    }
+}
+
+async fn get_prop<T>(conn: &Connection, bus: &str, iface: &str, prop: &str) -> Option<T>
 where
     T: TryFrom<OwnedValue>,
 {
@@ -182,7 +196,7 @@ where
             "/org/mpris/MediaPlayer2",
             Some("org.freedesktop.DBus.Properties"),
             "Get",
-            &("org.mpris.MediaPlayer2.Player", prop),
+            &(iface, prop),
         )
         .await
         .ok()?;
@@ -276,7 +290,6 @@ fn load_album_art_bgra(url: &str) -> Option<(Vec<u8>, u32, u32, [f64; 3])> {
         bgra.push(pr);
         bgra.push(a);
 
-        // Weight vibrant pixels higher for adaptive Liquid Glass glow
         let max_c = r.max(g).max(b) as f64;
         let min_c = r.min(g).min(b) as f64;
         let sat = if max_c > 0.0 { (max_c - min_c) / max_c } else { 0.0 };
