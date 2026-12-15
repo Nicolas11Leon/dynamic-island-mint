@@ -20,7 +20,13 @@ Designed to be ultra-light on memory (~15–25 MB RAM) while delivering Apple-in
 sudo apt install build-essential pkg-config libgtk-3-dev libdbus-1-dev libssl-dev pulseaudio-utils
 ```
 
-## Build & Run
+## Build, Install & Autostart
+
+```bash
+./install.sh
+```
+
+Or build manually:
 
 ```bash
 cargo build --release
