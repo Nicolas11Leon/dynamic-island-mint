@@ -36,6 +36,7 @@ struct AppState {
     r_spring: Spring,
     anim_time: f64,
     last_frame: Instant,
+    last_shape: (i32, i32),
     hit_regions: Vec<HitRegion>,
 }
 
@@ -61,6 +62,7 @@ impl AppState {
             r_spring: Spring::new(tr),
             anim_time: 0.0,
             last_frame: Instant::now(),
+            last_shape: (0, 0),
             hit_regions: Vec::new(),
         }
     }
@@ -184,7 +186,11 @@ pub fn build_and_run_ui(
             };
 
             let hits = draw_island(cr, &ctx);
-            update_input_shape(&win_ref, s.w_spring.value, s.h_spring.value);
+            let shape_dims = (s.w_spring.value.ceil() as i32, s.h_spring.value.ceil() as i32);
+            if shape_dims != s.last_shape {
+                update_input_shape(&win_ref, s.w_spring.value, s.h_spring.value);
+                s.last_shape = shape_dims;
+            }
             s.hit_regions = hits;
 
             glib::Propagation::Stop
