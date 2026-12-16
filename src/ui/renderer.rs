@@ -9,6 +9,8 @@ pub enum HitAction {
     PlayPause,
     NextTrack,
     SelectPlayer(usize),
+    SwitchToHub,
+    SwitchToMusic,
     DismissNotification,
     OpenSettings,
     ToggleDnd,
@@ -560,6 +562,31 @@ fn draw_expanded_music(
                 action,
             });
         }
+
+        // Page dots (Music active | Hub) on bottom-left
+        cr.set_source_rgba(tr, tg, tb, 0.90 * ctx.content_alpha);
+        cr.arc(x + 26.0, btn_y + 16.0, 3.0, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+        cr.set_source_rgba(sr, sg, sb, 0.35 * ctx.content_alpha);
+        cr.arc(x + 36.0, btn_y + 16.0, 2.6, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+
+        // Quick switch pill to System Hub (CPU/RAM/Brightness/DND/Screenshot)
+        let hub_w = 82.0;
+        let hub_x = x + w - hub_w - 16.0;
+        let hub_y = btn_y + 3.0;
+        rounded_rect(cr, hub_x, hub_y, hub_w, 26.0, 13.0);
+        cr.set_source_rgba(tr, tg, tb, 0.10 * ctx.content_alpha);
+        let _ = cr.fill();
+        cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
+        draw_text_aligned(cr, "🎛 Hub ›", hub_x, hub_y, hub_w, 26.0, "Sans Bold 8.5", pango::Alignment::Center, true);
+        hits.push(HitRegion {
+            x: hub_x,
+            y: hub_y - 2.0,
+            w: hub_w,
+            h: 30.0,
+            action: HitAction::SwitchToHub,
+        });
     }
 }
 
@@ -592,13 +619,32 @@ fn draw_expanded_hub(
     };
 
     cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
-    draw_text_aligned(cr, &big_clock, x + 22.0, y + 14.0, 230.0, 30.0, "Sans Bold 16", pango::Alignment::Left, true);
+    draw_text_aligned(cr, &big_clock, x + 22.0, y + 14.0, 210.0, 30.0, "Sans Bold 16", pango::Alignment::Left, true);
 
     cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
-    draw_text_aligned(cr, &date_str, x + 22.0, y + 46.0, 240.0, 18.0, "Sans 9.5", pango::Alignment::Left, false);
+    draw_text_aligned(cr, &date_str, x + 22.0, y + 46.0, 220.0, 18.0, "Sans 9.5", pango::Alignment::Left, false);
+
+    // Quick switch back to Music if players are active
+    if !ctx.players.is_empty() {
+        let mus_w = 80.0;
+        let mus_x = x + w - 188.0;
+        let mus_y = y + 18.0;
+        rounded_rect(cr, mus_x, mus_y, mus_w, 28.0, 14.0);
+        cr.set_source_rgba(ar, ag, ab, 0.20 * ctx.content_alpha);
+        let _ = cr.fill();
+        cr.set_source_rgba(ar, ag, ab, ctx.content_alpha);
+        draw_text_aligned(cr, "‹ 🎵", mus_x, mus_y, mus_w, 28.0, "Sans Bold 9", pango::Alignment::Center, true);
+        hits.push(HitRegion {
+            x: mus_x,
+            y: mus_y,
+            w: mus_w,
+            h: 28.0,
+            action: HitAction::SwitchToMusic,
+        });
+    }
 
     // Settings pill button
-    let set_x = x + w - 104.0;
+    let set_x = x + w - 102.0;
     let set_y = y + 18.0;
     rounded_rect(cr, set_x, set_y, 84.0, 28.0, 14.0);
     cr.set_source_rgba(tr, tg, tb, 0.12 * ctx.content_alpha);

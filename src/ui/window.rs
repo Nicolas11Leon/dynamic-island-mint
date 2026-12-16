@@ -37,6 +37,7 @@ struct AppState {
     anim_time: f64,
     last_frame: Instant,
     last_shape: (i32, i32),
+    drag_start: Option<(f64, f64, Option<(HitAction, f64, f64)>)>,
     hit_regions: Vec<HitRegion>,
 }
 
@@ -63,6 +64,7 @@ impl AppState {
             anim_time: 0.0,
             last_frame: Instant::now(),
             last_shape: (0, 0),
+            drag_start: None,
             hit_regions: Vec::new(),
         }
     }
@@ -140,6 +142,8 @@ pub fn build_and_run_ui(
     drawing_area.set_size_request(CANVAS_W, CANVAS_H);
     drawing_area.add_events(
         gdk::EventMask::BUTTON_PRESS_MASK
+            | gdk::EventMask::BUTTON_RELEASE_MASK
+            | gdk::EventMask::POINTER_MOTION_MASK
             | gdk::EventMask::ENTER_NOTIFY_MASK
             | gdk::EventMask::LEAVE_NOTIFY_MASK
             | gdk::EventMask::SCROLL_MASK,
@@ -197,22 +201,115 @@ pub fn build_and_run_ui(
         });
     }
 
-    // Mouse click handling
+    // Mouse press: start swipe/slider tracking
     {
         let st = state.clone();
         let da = drawing_area.clone();
-        let win_ref = window.clone();
-        let cmd_tx = media_cmd_tx.clone();
         drawing_area.connect_button_press_event(move |_, ev| {
             let (px, py) = ev.position();
             let mut s = st.borrow_mut();
-            let action = s
+            let hit = s
                 .hit_regions
                 .iter()
                 .find(|r| r.contains(px, py))
                 .map(|r| (r.action, r.x, r.w));
 
-            if let Some((act, rx_x, rx_w)) = action {
+            if let Some((HitAction::SetVolume(_), rx_x, rx_w)) = hit {
+                let frac = ((px - rx_x) / rx_w.max(1.0)).clamp(0.0, 1.0);
+                let pct = (frac * 100.0).round() as u8;
+                s.volume_percent = pct;
+                s.volume_muted = false;
+                set_volume_blocking(pct);
+                da.queue_draw();
+            } else if let Some((HitAction::SetBrightness(_), rx_x, rx_w)) = hit {
+                let frac = ((px - rx_x) / rx_w.max(1.0)).clamp(0.05, 1.0);
+                let pct = (frac * 100.0).round() as u8;
+                s.sys_stats.brightness_pct = Some(pct);
+                set_brightness_blocking(pct);
+                da.queue_draw();
+            }
+
+            s.drag_start = Some((px, py, hit));
+            glib::Propagation::Stop
+        });
+    }
+
+    // Mouse drag: smooth slider scrubbing
+    {
+        let st = state.clone();
+        let da = drawing_area.clone();
+        drawing_area.connect_motion_notify_event(move |_, ev| {
+            let (px, _) = ev.position();
+            let mut s = st.borrow_mut();
+            if let Some((_, _, Some((act, rx_x, rx_w)))) = s.drag_start {
+                match act {
+                    HitAction::SetVolume(_) => {
+                        let frac = ((px - rx_x) / rx_w.max(1.0)).clamp(0.0, 1.0);
+                        let pct = (frac * 100.0).round() as u8;
+                        if pct != s.volume_percent {
+                            s.volume_percent = pct;
+                            s.volume_muted = false;
+                            set_volume_blocking(pct);
+                            da.queue_draw();
+                        }
+                    }
+                    HitAction::SetBrightness(_) => {
+                        let frac = ((px - rx_x) / rx_w.max(1.0)).clamp(0.05, 1.0);
+                        let pct = (frac * 100.0).round() as u8;
+                        if s.sys_stats.brightness_pct != Some(pct) {
+                            s.sys_stats.brightness_pct = Some(pct);
+                            set_brightness_blocking(pct);
+                            da.queue_draw();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            glib::Propagation::Stop
+        });
+    }
+
+    // Mouse release: horizontal swipe switches ExpandedMusic <-> ExpandedHub, otherwise normal click
+    {
+        let st = state.clone();
+        let da = drawing_area.clone();
+        let win_ref = window.clone();
+        let cmd_tx = media_cmd_tx.clone();
+        drawing_area.connect_button_release_event(move |_, ev| {
+            let (px, py) = ev.position();
+            let mut s = st.borrow_mut();
+            let Some((start_x, _start_y, press_hit)) = s.drag_start.take() else {
+                return glib::Propagation::Stop;
+            };
+
+            let is_slider = matches!(
+                press_hit,
+                Some((HitAction::SetVolume(_) | HitAction::SetBrightness(_), _, _))
+            );
+            let dx = px - start_x;
+
+            if !is_slider && dx.abs() > 26.0 && matches!(s.mode, IslandMode::ExpandedMusic | IslandMode::ExpandedHub) {
+                s.mode = match s.mode {
+                    IslandMode::ExpandedMusic => IslandMode::ExpandedHub,
+                    IslandMode::ExpandedHub if !s.players.is_empty() => IslandMode::ExpandedMusic,
+                    other => other,
+                };
+                s.update_targets();
+                da.queue_draw();
+                return glib::Propagation::Stop;
+            }
+
+            if is_slider {
+                return glib::Propagation::Stop;
+            }
+
+            let action = s
+                .hit_regions
+                .iter()
+                .find(|r| r.contains(px, py))
+                .map(|r| r.action);
+
+            if let Some(act) = action {
                 let target_bus = s
                     .active_media()
                     .map(|m| m.bus_name.clone())
@@ -240,6 +337,16 @@ pub fn build_and_run_ui(
                             s.update_targets();
                         }
                     }
+                    HitAction::SwitchToHub => {
+                        s.mode = IslandMode::ExpandedHub;
+                        s.update_targets();
+                    }
+                    HitAction::SwitchToMusic => {
+                        if !s.players.is_empty() {
+                            s.mode = IslandMode::ExpandedMusic;
+                            s.update_targets();
+                        }
+                    }
                     HitAction::DismissNotification => {
                         s.notification = None;
                         s.transient_until = None;
@@ -249,19 +356,7 @@ pub fn build_and_run_ui(
                     HitAction::ToggleMute => {
                         toggle_mute_blocking();
                     }
-                    HitAction::SetVolume(_) => {
-                        let frac = ((px - rx_x) / rx_w.max(1.0)).clamp(0.0, 1.0);
-                        let pct = (frac * 100.0).round() as u8;
-                        s.volume_percent = pct;
-                        s.volume_muted = false;
-                        set_volume_blocking(pct);
-                    }
-                    HitAction::SetBrightness(_) => {
-                        let frac = ((px - rx_x) / rx_w.max(1.0)).clamp(0.05, 1.0);
-                        let pct = (frac * 100.0).round() as u8;
-                        s.sys_stats.brightness_pct = Some(pct);
-                        set_brightness_blocking(pct);
-                    }
+                    HitAction::SetVolume(_) | HitAction::SetBrightness(_) => {}
                     HitAction::ToggleDnd => {
                         s.dnd_active = !s.dnd_active;
                         s.update_targets();
@@ -309,23 +404,39 @@ pub fn build_and_run_ui(
         });
     }
 
-    // Scroll on pill adjusts volume quickly
+    // Scroll on pill adjusts volume (vertical) or switches expanded pages (horizontal)
     {
         let st = state.clone();
         let da = drawing_area.clone();
         drawing_area.connect_scroll_event(move |_, ev| {
             let mut s = st.borrow_mut();
-            let delta: i32 = match ev.direction() {
-                gdk::ScrollDirection::Up => 5,
-                gdk::ScrollDirection::Down => -5,
-                _ => 0,
-            };
-            if delta != 0 {
-                let next = (s.volume_percent as i32 + delta).clamp(0, 100) as u8;
-                s.volume_percent = next;
-                s.volume_muted = false;
-                set_volume_blocking(next);
-                da.queue_draw();
+            match ev.direction() {
+                gdk::ScrollDirection::Left | gdk::ScrollDirection::Right => {
+                    if matches!(s.mode, IslandMode::ExpandedMusic | IslandMode::ExpandedHub) {
+                        s.mode = match s.mode {
+                            IslandMode::ExpandedMusic => IslandMode::ExpandedHub,
+                            IslandMode::ExpandedHub if !s.players.is_empty() => {
+                                IslandMode::ExpandedMusic
+                            }
+                            other => other,
+                        };
+                        s.update_targets();
+                        da.queue_draw();
+                    }
+                }
+                gdk::ScrollDirection::Up | gdk::ScrollDirection::Down => {
+                    let delta = if ev.direction() == gdk::ScrollDirection::Up {
+                        5
+                    } else {
+                        -5
+                    };
+                    let next = (s.volume_percent as i32 + delta).clamp(0, 100) as u8;
+                    s.volume_percent = next;
+                    s.volume_muted = false;
+                    set_volume_blocking(next);
+                    da.queue_draw();
+                }
+                _ => {}
             }
             glib::Propagation::Stop
         });

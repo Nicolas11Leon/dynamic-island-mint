@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IslandMode {
     Compact,
     ExpandedHub,
