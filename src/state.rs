@@ -52,6 +52,7 @@ pub enum MediaCommand {
     PlayPause(String),
     Next(String),
     Previous(String),
+    Raise(String),
 }
 
 #[derive(Debug, Clone)]

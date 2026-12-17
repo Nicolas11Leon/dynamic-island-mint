@@ -338,6 +338,13 @@ pub fn build_and_run_ui(
                             let _ = cmd_tx.send(MediaCommand::Next(target_bus));
                         }
                     }
+                    HitAction::FocusMediaSource => {
+                        if !target_bus.is_empty() {
+                            let _ = cmd_tx.send(MediaCommand::Raise(target_bus));
+                        }
+                        s.mode = IslandMode::Compact;
+                        s.update_targets();
+                    }
                     HitAction::SelectPlayer(idx) => {
                         if let Some(p) = s.players.get(idx) {
                             s.selected_bus = Some(p.bus_name.clone());

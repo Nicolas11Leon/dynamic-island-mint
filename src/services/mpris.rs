@@ -58,22 +58,119 @@ pub async fn run_mpris_service(
 }
 
 async fn execute_media_command(conn: &Connection, cmd: MediaCommand) {
-    let (bus, method) = match cmd {
-        MediaCommand::PlayPause(b) => (b, "PlayPause"),
-        MediaCommand::Next(b) => (b, "Next"),
-        MediaCommand::Previous(b) => (b, "Previous"),
-    };
-    if !bus.is_empty() {
-        let _ = conn
-            .call_method(
-                Some(bus.as_str()),
-                "/org/mpris/MediaPlayer2",
-                Some("org.mpris.MediaPlayer2.Player"),
-                method,
-                &(),
-            )
-            .await;
+    match cmd {
+        MediaCommand::Raise(bus) if !bus.is_empty() => {
+            let _ = conn
+                .call_method(
+                    Some(bus.as_str()),
+                    "/org/mpris/MediaPlayer2",
+                    Some("org.mpris.MediaPlayer2"),
+                    "Raise",
+                    &(),
+                )
+                .await;
+            raise_x11_window(conn, &bus).await;
+        }
+        MediaCommand::PlayPause(b) if !b.is_empty() => {
+            let _ = conn
+                .call_method(
+                    Some(b.as_str()),
+                    "/org/mpris/MediaPlayer2",
+                    Some("org.mpris.MediaPlayer2.Player"),
+                    "PlayPause",
+                    &(),
+                )
+                .await;
+        }
+        MediaCommand::Next(b) if !b.is_empty() => {
+            let _ = conn
+                .call_method(
+                    Some(b.as_str()),
+                    "/org/mpris/MediaPlayer2",
+                    Some("org.mpris.MediaPlayer2.Player"),
+                    "Next",
+                    &(),
+                )
+                .await;
+        }
+        MediaCommand::Previous(b) if !b.is_empty() => {
+            let _ = conn
+                .call_method(
+                    Some(b.as_str()),
+                    "/org/mpris/MediaPlayer2",
+                    Some("org.mpris.MediaPlayer2.Player"),
+                    "Previous",
+                    &(),
+                )
+                .await;
+        }
+        _ => {}
     }
+}
+
+async fn raise_x11_window(conn: &Connection, bus: &str) {
+    let pid: Option<u32> = conn
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetConnectionUnixProcessID",
+            &(bus,),
+        )
+        .await
+        .ok()
+        .and_then(|r| r.body().deserialize().ok());
+
+    let app_key = bus
+        .strip_prefix("org.mpris.MediaPlayer2.")
+        .unwrap_or(bus)
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+
+    let _ = tokio::task::spawn_blocking(move || {
+        // 1) Try exact PID match via wmctrl -lp
+        if let Some(target_pid) = pid {
+            if let Ok(out) = std::process::Command::new("wmctrl").arg("-lp").output() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    let mut parts = line.split_whitespace();
+                    let Some(win_id) = parts.next() else { continue };
+                    let _desktop = parts.next();
+                    let Some(win_pid) = parts.next().and_then(|p| p.parse::<u32>().ok()) else {
+                        continue;
+                    };
+                    if win_pid == target_pid {
+                        let _ = std::process::Command::new("wmctrl")
+                            .args(["-i", "-a", win_id])
+                            .spawn();
+                        return;
+                    }
+                }
+            }
+        }
+
+        // 2) Fallback: match WM_CLASS via wmctrl -lx (e.g., brave, firefox, spotify, vlc)
+        if !app_key.is_empty() {
+            if let Ok(out) = std::process::Command::new("wmctrl").arg("-lx").output() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    let mut parts = line.split_whitespace();
+                    let Some(win_id) = parts.next() else { continue };
+                    let _desktop = parts.next();
+                    let Some(wm_class) = parts.next() else { continue };
+                    if wm_class.to_lowercase().contains(&app_key) {
+                        let _ = std::process::Command::new("wmctrl")
+                            .args(["-i", "-a", win_id])
+                            .spawn();
+                        return;
+                    }
+                }
+            }
+        }
+    })
+    .await;
 }
 
 async fn fetch_all_players(conn: &Connection) -> Vec<MediaInfo> {

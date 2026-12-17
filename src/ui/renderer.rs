@@ -9,6 +9,7 @@ pub enum HitAction {
     PrevTrack,
     PlayPause,
     NextTrack,
+    FocusMediaSource,
     SelectPlayer(usize),
     SwitchToHub,
     SwitchToMusic,
@@ -559,6 +560,15 @@ fn draw_expanded_music(
         cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
         let artist = if media.artist.is_empty() { &media.player_name } else { &media.artist };
         draw_text_aligned(cr, artist, tx, content_top + 46.0, tw, 20.0, "Sans 9.5", pango::Alignment::Left, false);
+
+        // Clicking specifically on the album art + track info box raises the source app
+        hits.push(HitRegion {
+            x: x + 14.0,
+            y: content_top + 12.0,
+            w: (tx + tw) - (x + 14.0),
+            h: 72.0,
+            action: HitAction::FocusMediaSource,
+        });
 
         // Progress bar
         let bar_x = x + 18.0;
