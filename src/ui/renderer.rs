@@ -1,5 +1,6 @@
 use crate::config::Config;
 use crate::state::{IslandMode, MediaInfo, NotificationInfo, SystemStats};
+use crate::ui::icons::{draw_system_icon, draw_system_icon_centered};
 use chrono::Local;
 use std::f64::consts::PI;
 
@@ -352,8 +353,16 @@ fn draw_notification(
     // Close button
     let close_x = x + w - 34.0;
     let close_y = y + 12.0;
-    cr.set_source_rgba(sr, sg, sb, 0.7 * ctx.content_alpha);
-    draw_text_aligned(cr, "✕", close_x, close_y, 22.0, 22.0, "Sans Bold 10", pango::Alignment::Center, true);
+    draw_system_icon_centered(
+        cr,
+        "window-close-symbolic",
+        close_x,
+        close_y,
+        22.0,
+        22.0,
+        14,
+        [sr, sg, sb, 0.80 * ctx.content_alpha],
+    );
     hits.push(HitRegion {
         x: close_x - 4.0,
         y: close_y - 4.0,
@@ -388,8 +397,16 @@ fn draw_call(
     cr.arc(cx, cy, 16.0, 0.0, 2.0 * PI);
     let _ = cr.fill();
 
-    cr.set_source_rgba(1.0, 1.0, 1.0, ctx.content_alpha);
-    draw_text_aligned(cr, "☎", cx - 16.0, cy - 16.0, 32.0, 32.0, "Sans Bold 12", pango::Alignment::Center, true);
+    draw_system_icon_centered(
+        cr,
+        "call-start-symbolic",
+        cx - 16.0,
+        cy - 16.0,
+        32.0,
+        32.0,
+        16,
+        [1.0, 1.0, 1.0, ctx.content_alpha],
+    );
 
     let elapsed = n.received_at.elapsed().as_secs();
     let timer_label = format!("{} · {:02}:{:02}", n.app_name, elapsed / 60, elapsed % 60);
@@ -409,8 +426,16 @@ fn draw_call(
     cr.set_source_rgba(0.95, 0.25, 0.28, 0.90 * ctx.content_alpha);
     let _ = cr.fill();
 
-    cr.set_source_rgba(1.0, 1.0, 1.0, ctx.content_alpha);
-    draw_text_aligned(cr, "✕", btn_x, btn_y, 50.0, 34.0, "Sans Bold 11", pango::Alignment::Center, true);
+    draw_system_icon_centered(
+        cr,
+        "window-close-symbolic",
+        btn_x,
+        btn_y,
+        50.0,
+        34.0,
+        15,
+        [1.0, 1.0, 1.0, ctx.content_alpha],
+    );
     hits.push(HitRegion {
         x: btn_x,
         y: btn_y,
@@ -507,7 +532,16 @@ fn draw_expanded_music(
 
     let gear_x = x + w - 36.0;
     let gear_y = y + 10.0;
-    draw_text_aligned(cr, "⚙", gear_x, gear_y, 22.0, 22.0, "Sans 11", pango::Alignment::Center, true);
+    draw_system_icon_centered(
+        cr,
+        "emblem-system-symbolic",
+        gear_x,
+        gear_y,
+        22.0,
+        22.0,
+        14,
+        [sr, sg, sb, sa * ctx.content_alpha],
+    );
     hits.push(HitRegion {
         x: gear_x - 4.0,
         y: gear_y - 4.0,
@@ -548,22 +582,34 @@ fn draw_expanded_music(
         // Media buttons: Prev, Play/Pause, Next
         let btn_y = y + h - 40.0;
         let center_x = x + w * 0.5;
-        let play_icon = if media.playing { "⏸" } else { "▶" };
+        let play_icon = if media.playing {
+            "media-playback-pause-symbolic"
+        } else {
+            "media-playback-start-symbolic"
+        };
 
         let buttons = [
-            (center_x - 68.0, "⏮", HitAction::PrevTrack, false),
+            (center_x - 68.0, "media-skip-backward-symbolic", HitAction::PrevTrack, false),
             (center_x - 18.0, play_icon, HitAction::PlayPause, true),
-            (center_x + 32.0, "⏭", HitAction::NextTrack, false),
+            (center_x + 32.0, "media-skip-forward-symbolic", HitAction::NextTrack, false),
         ];
 
-        for (bx, icon, action, primary) in buttons {
+        for (bx, icon_name, action, primary) in buttons {
             if primary {
                 rounded_rect(cr, bx, btn_y, 36.0, 32.0, 16.0);
                 cr.set_source_rgba(tr, tg, tb, 0.14 * ctx.content_alpha);
                 let _ = cr.fill();
             }
-            cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
-            draw_text_aligned(cr, icon, bx, btn_y, 36.0, 32.0, "Sans Bold 13", pango::Alignment::Center, true);
+            draw_system_icon_centered(
+                cr,
+                icon_name,
+                bx,
+                btn_y,
+                36.0,
+                32.0,
+                16,
+                [tr, tg, tb, ta * ctx.content_alpha],
+            );
             hits.push(HitRegion {
                 x: bx - 4.0,
                 y: btn_y - 2.0,
@@ -573,23 +619,33 @@ fn draw_expanded_music(
             });
         }
 
-        // Page dots (Music active | Hub) on bottom-left
+        // Page dots (Music active | Hub | Controls) on bottom-left
         cr.set_source_rgba(tr, tg, tb, 0.90 * ctx.content_alpha);
-        cr.arc(x + 26.0, btn_y + 16.0, 3.0, 0.0, 2.0 * PI);
+        cr.arc(x + 24.0, btn_y + 16.0, 3.0, 0.0, 2.0 * PI);
         let _ = cr.fill();
         cr.set_source_rgba(sr, sg, sb, 0.35 * ctx.content_alpha);
-        cr.arc(x + 36.0, btn_y + 16.0, 2.6, 0.0, 2.0 * PI);
+        cr.arc(x + 33.0, btn_y + 16.0, 2.6, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+        cr.arc(x + 42.0, btn_y + 16.0, 2.6, 0.0, 2.0 * PI);
         let _ = cr.fill();
 
-        // Quick switch pill to System Hub (CPU/RAM/Brightness/DND/Screenshot)
-        let hub_w = 82.0;
+        // Quick switch pill to System Hub
+        let hub_w = 78.0;
         let hub_x = x + w - hub_w - 16.0;
         let hub_y = btn_y + 3.0;
         rounded_rect(cr, hub_x, hub_y, hub_w, 26.0, 13.0);
         cr.set_source_rgba(tr, tg, tb, 0.10 * ctx.content_alpha);
         let _ = cr.fill();
+        draw_system_icon(
+            cr,
+            "view-grid-symbolic",
+            hub_x + 11.0,
+            hub_y + 6.0,
+            14,
+            [sr, sg, sb, sa * ctx.content_alpha],
+        );
         cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
-        draw_text_aligned(cr, "🎛 Hub ›", hub_x, hub_y, hub_w, 26.0, "Sans Bold 8.5", pango::Alignment::Center, true);
+        draw_text_aligned(cr, "Hub", hub_x + 27.0, hub_y, hub_w - 33.0, 26.0, "Sans Bold 8.5", pango::Alignment::Left, true);
         hits.push(HitRegion {
             x: hub_x,
             y: hub_y - 2.0,
@@ -620,19 +676,24 @@ fn draw_expanded_hub(
     } else {
         now.format("%I:%M:%S %p").to_string()
     };
-    let date_str = match ctx.sys_stats.battery_pct {
-        Some(bat) => {
-            let icon = if ctx.sys_stats.battery_charging { "⚡" } else { "🔋" };
-            format!("{}  ·  {} {}%", now.format("%A, %d %b"), icon, bat)
-        }
-        None => now.format("%A, %d %b").to_string(),
-    };
+    let date_str = now.format("%A, %d %b").to_string();
 
     cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
     draw_text_aligned(cr, &big_clock, x + 22.0, y + 14.0, 210.0, 30.0, "Sans Bold 16", pango::Alignment::Left, true);
 
     cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
-    draw_text_aligned(cr, &date_str, x + 22.0, y + 46.0, 220.0, 18.0, "Sans 9.5", pango::Alignment::Left, false);
+    draw_text_aligned(cr, &date_str, x + 22.0, y + 46.0, 140.0, 18.0, "Sans 9.5", pango::Alignment::Left, false);
+
+    if let Some(bat) = ctx.sys_stats.battery_pct {
+        let bat_icon = if ctx.sys_stats.battery_charging {
+            "battery-good-charging-symbolic"
+        } else {
+            "battery-good-symbolic"
+        };
+        draw_system_icon(cr, bat_icon, x + 158.0, y + 47.0, 14, [sr, sg, sb, sa * ctx.content_alpha]);
+        cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
+        draw_text_aligned(cr, &format!("{}%", bat), x + 175.0, y + 46.0, 44.0, 18.0, "Sans Bold 9", pango::Alignment::Left, false);
+    }
 
     // Quick switch to Music (if active) and Controls (Toggles)
     let mut right_btn_x = x + w - 18.0;
@@ -644,8 +705,16 @@ fn draw_expanded_hub(
     rounded_rect(cr, right_btn_x, set_y, gear_w, 28.0, 14.0);
     cr.set_source_rgba(tr, tg, tb, 0.10 * ctx.content_alpha);
     let _ = cr.fill();
-    cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
-    draw_text_aligned(cr, "⚙", right_btn_x, set_y, gear_w, 28.0, "Sans 11", pango::Alignment::Center, true);
+    draw_system_icon_centered(
+        cr,
+        "emblem-system-symbolic",
+        right_btn_x,
+        set_y,
+        gear_w,
+        28.0,
+        14,
+        [tr, tg, tb, ta * ctx.content_alpha],
+    );
     hits.push(HitRegion {
         x: right_btn_x,
         y: set_y,
@@ -655,31 +724,40 @@ fn draw_expanded_hub(
     });
 
     // Toggles / Control Center button
-    right_btn_x -= 84.0;
-    rounded_rect(cr, right_btn_x, set_y, 78.0, 28.0, 14.0);
+    right_btn_x -= 82.0;
+    rounded_rect(cr, right_btn_x, set_y, 76.0, 28.0, 14.0);
     cr.set_source_rgba(ar, ag, ab, 0.22 * ctx.content_alpha);
     let _ = cr.fill();
+    draw_system_icon(cr, "view-grid-symbolic", right_btn_x + 10.0, set_y + 7.0, 14, [ar, ag, ab, ctx.content_alpha]);
     cr.set_source_rgba(ar, ag, ab, ctx.content_alpha);
-    draw_text_aligned(cr, "⚡ Panel ›", right_btn_x, set_y, 78.0, 28.0, "Sans Bold 8.5", pango::Alignment::Center, true);
+    draw_text_aligned(cr, "Panel", right_btn_x + 26.0, set_y, 44.0, 28.0, "Sans Bold 8.5", pango::Alignment::Left, true);
     hits.push(HitRegion {
         x: right_btn_x,
         y: set_y,
-        w: 78.0,
+        w: 76.0,
         h: 28.0,
         action: HitAction::SwitchToControls,
     });
 
     if !ctx.players.is_empty() {
-        right_btn_x -= 64.0;
-        rounded_rect(cr, right_btn_x, set_y, 58.0, 28.0, 14.0);
+        right_btn_x -= 48.0;
+        rounded_rect(cr, right_btn_x, set_y, 42.0, 28.0, 14.0);
         cr.set_source_rgba(tr, tg, tb, 0.10 * ctx.content_alpha);
         let _ = cr.fill();
-        cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
-        draw_text_aligned(cr, "‹ 🎵", right_btn_x, set_y, 58.0, 28.0, "Sans Bold 9", pango::Alignment::Center, true);
+        draw_system_icon_centered(
+            cr,
+            "audio-x-generic-symbolic",
+            right_btn_x,
+            set_y,
+            42.0,
+            28.0,
+            14,
+            [tr, tg, tb, ta * ctx.content_alpha],
+        );
         hits.push(HitRegion {
             x: right_btn_x,
             y: set_y,
-            w: 58.0,
+            w: 42.0,
             h: 28.0,
             action: HitAction::SwitchToMusic,
         });
@@ -688,9 +766,21 @@ fn draw_expanded_hub(
     // Interactive Volume row
     let vol_y = y + 74.0;
     let mute_x = x + 22.0;
-    let vol_icon = if ctx.volume_muted || ctx.volume_percent == 0 { "🔇" } else { "🔊" };
-    cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
-    draw_text_aligned(cr, vol_icon, mute_x, vol_y, 24.0, 24.0, "Sans 11", pango::Alignment::Center, true);
+    let vol_icon = if ctx.volume_muted || ctx.volume_percent == 0 {
+        "audio-volume-muted-symbolic"
+    } else {
+        "audio-volume-high-symbolic"
+    };
+    draw_system_icon_centered(
+        cr,
+        vol_icon,
+        mute_x,
+        vol_y,
+        24.0,
+        24.0,
+        15,
+        [tr, tg, tb, ta * ctx.content_alpha],
+    );
     hits.push(HitRegion {
         x: mute_x - 4.0,
         y: vol_y - 4.0,
@@ -727,8 +817,16 @@ fn draw_expanded_hub(
     // Interactive Brightness row
     let bri_y = y + 108.0;
     let bri_pct = ctx.sys_stats.brightness_pct.unwrap_or(80);
-    cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
-    draw_text_aligned(cr, "☀", mute_x, bri_y, 24.0, 24.0, "Sans 11", pango::Alignment::Center, true);
+    draw_system_icon_centered(
+        cr,
+        "display-brightness-symbolic",
+        mute_x,
+        bri_y,
+        24.0,
+        24.0,
+        15,
+        [tr, tg, tb, ta * ctx.content_alpha],
+    );
 
     let bri_bar_y = bri_y + 8.5;
     rounded_rect(cr, bar_x, bri_bar_y, bar_w, bar_h, 3.5);
@@ -772,13 +870,15 @@ fn draw_expanded_hub(
         cr.set_source_rgba(tr, tg, tb, 0.10 * ctx.content_alpha);
     }
     let _ = cr.fill();
-    if ctx.dnd_active {
-        cr.set_source_rgba(0.84, 0.72, 1.0, ctx.content_alpha);
+    let dnd_col = if ctx.dnd_active {
+        [0.84, 0.72, 1.0, ctx.content_alpha]
     } else {
-        cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
-    }
-    let dnd_lbl = if ctx.dnd_active { "🌙 DND On" } else { "🌙 DND" };
-    draw_text_aligned(cr, dnd_lbl, dnd_x, bot_y, dnd_w, 28.0, "Sans Bold 8.5", pango::Alignment::Center, true);
+        [tr, tg, tb, ta * ctx.content_alpha]
+    };
+    draw_system_icon(cr, "notifications-disabled-symbolic", dnd_x + 12.0, bot_y + 7.0, 14, dnd_col);
+    cr.set_source_rgba(dnd_col[0], dnd_col[1], dnd_col[2], dnd_col[3]);
+    let dnd_lbl = if ctx.dnd_active { "DND On" } else { "DND" };
+    draw_text_aligned(cr, dnd_lbl, dnd_x + 30.0, bot_y, dnd_w - 36.0, 28.0, "Sans Bold 8.5", pango::Alignment::Left, true);
     hits.push(HitRegion {
         x: dnd_x,
         y: bot_y,
@@ -793,8 +893,9 @@ fn draw_expanded_hub(
     rounded_rect(cr, shot_x, bot_y, shot_w, 28.0, 14.0);
     cr.set_source_rgba(ar, ag, ab, 0.20 * ctx.content_alpha);
     let _ = cr.fill();
+    draw_system_icon(cr, "applets-screenshooter-symbolic", shot_x + 12.0, bot_y + 7.0, 14, [ar, ag, ab, ctx.content_alpha]);
     cr.set_source_rgba(ar, ag, ab, ctx.content_alpha);
-    draw_text_aligned(cr, "📸 Captura", shot_x, bot_y, shot_w, 28.0, "Sans Bold 8.5", pango::Alignment::Center, true);
+    draw_text_aligned(cr, "Captura", shot_x + 30.0, bot_y, shot_w - 36.0, 28.0, "Sans Bold 8.5", pango::Alignment::Left, true);
     hits.push(HitRegion {
         x: shot_x,
         y: bot_y,
@@ -824,8 +925,9 @@ fn draw_expanded_controls(
     rounded_rect(cr, back_x, top_y, 68.0, 26.0, 13.0);
     cr.set_source_rgba(tr, tg, tb, 0.10 * ctx.content_alpha);
     let _ = cr.fill();
+    draw_system_icon(cr, "go-previous-symbolic", back_x + 8.0, top_y + 6.0, 14, [tr, tg, tb, ta * ctx.content_alpha]);
     cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
-    draw_text_aligned(cr, "‹ Hub", back_x, top_y, 68.0, 26.0, "Sans Bold 8.5", pango::Alignment::Center, true);
+    draw_text_aligned(cr, "Hub", back_x + 24.0, top_y, 38.0, 26.0, "Sans Bold 8.5", pango::Alignment::Left, true);
     hits.push(HitRegion {
         x: back_x,
         y: top_y,
@@ -838,21 +940,30 @@ fn draw_expanded_controls(
     draw_text_aligned(cr, "Control Center", x + 94.0, top_y, 160.0, 26.0, "Sans Bold 10.5", pango::Alignment::Left, true);
 
     if let Some(bat) = ctx.sys_stats.battery_pct {
-        let bat_lbl = if ctx.sys_stats.battery_charging {
-            format!("⚡ {}%", bat)
+        let bat_icon = if ctx.sys_stats.battery_charging {
+            "battery-good-charging-symbolic"
         } else {
-            format!("🔋 {}%", bat)
+            "battery-good-symbolic"
         };
+        draw_system_icon(cr, bat_icon, x + w - 102.0, top_y + 6.0, 14, [sr, sg, sb, sa * ctx.content_alpha]);
         cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
-        draw_text_aligned(cr, &bat_lbl, x + w - 122.0, top_y, 64.0, 26.0, "Sans Bold 9", pango::Alignment::Right, true);
+        draw_text_aligned(cr, &format!("{}%", bat), x + w - 85.0, top_y, 34.0, 26.0, "Sans Bold 9", pango::Alignment::Left, true);
     }
 
     let gear_x = x + w - 48.0;
     rounded_rect(cr, gear_x, top_y, 30.0, 26.0, 13.0);
     cr.set_source_rgba(tr, tg, tb, 0.10 * ctx.content_alpha);
     let _ = cr.fill();
-    cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
-    draw_text_aligned(cr, "⚙", gear_x, top_y, 30.0, 26.0, "Sans 10.5", pango::Alignment::Center, true);
+    draw_system_icon_centered(
+        cr,
+        "emblem-system-symbolic",
+        gear_x,
+        top_y,
+        30.0,
+        26.0,
+        14,
+        [tr, tg, tb, ta * ctx.content_alpha],
+    );
     hits.push(HitRegion {
         x: gear_x,
         y: top_y,
@@ -871,6 +982,11 @@ fn draw_expanded_controls(
     let row2_y = row1_y + tile_h + 8.0;
 
     // 1) Wi-Fi Tile
+    let wifi_icon = if ctx.sys_stats.wifi_enabled {
+        "network-wireless-symbolic"
+    } else {
+        "network-wireless-offline-symbolic"
+    };
     let wifi_sub = if !ctx.sys_stats.wifi_enabled {
         "Apagado"
     } else {
@@ -884,7 +1000,7 @@ fn draw_expanded_controls(
         tile_h,
         ctx.sys_stats.wifi_enabled,
         [0.22, 0.58, 1.0],
-        "📶",
+        wifi_icon,
         "Wi-Fi",
         wifi_sub,
         true,
@@ -896,6 +1012,11 @@ fn draw_expanded_controls(
     );
 
     // 2) Bluetooth Tile
+    let bt_icon = if ctx.sys_stats.bt_enabled {
+        "bluetooth-active-symbolic"
+    } else {
+        "bluetooth-disabled-symbolic"
+    };
     let bt_sub = if !ctx.sys_stats.bt_enabled {
         "Apagado"
     } else {
@@ -909,7 +1030,7 @@ fn draw_expanded_controls(
         tile_h,
         ctx.sys_stats.bt_enabled,
         [0.28, 0.52, 1.0],
-        "ᛒ",
+        bt_icon,
         "Bluetooth",
         bt_sub,
         true,
@@ -921,10 +1042,10 @@ fn draw_expanded_controls(
     );
 
     // 3) Power Profile & Battery Tile
-    let (pwr_label, pwr_rgb) = match ctx.sys_stats.power_profile.as_str() {
-        "performance" => ("Rendimiento", [1.0, 0.42, 0.28]),
-        "power-saver" => ("Ahorro", [0.24, 0.85, 0.48]),
-        _ => ("Balanceado", [ar, ag, ab]),
+    let (pwr_label, pwr_icon, pwr_rgb) = match ctx.sys_stats.power_profile.as_str() {
+        "performance" => ("Rendimiento", "power-profile-performance-symbolic", [1.0, 0.42, 0.28]),
+        "power-saver" => ("Ahorro", "power-profile-power-saver-symbolic", [0.24, 0.85, 0.48]),
+        _ => ("Balanceado", "power-profile-balanced-symbolic", [ar, ag, ab]),
     };
     draw_control_tile(
         cr,
@@ -934,7 +1055,7 @@ fn draw_expanded_controls(
         tile_h,
         true,
         pwr_rgb,
-        "⚡",
+        pwr_icon,
         "Energía",
         pwr_label,
         false,
@@ -955,7 +1076,7 @@ fn draw_expanded_controls(
         tile_h,
         ctx.dnd_active,
         [0.64, 0.44, 1.0],
-        "🌙",
+        "notifications-disabled-symbolic",
         "No Molestar",
         dnd_sub,
         false,
@@ -972,12 +1093,12 @@ fn draw_expanded_controls(
     let btn_w = (w - 36.0 - 2.0 * btn_gap) / 3.0;
 
     let actions = [
-        ("📸 Captura", HitAction::TakeScreenshot, false),
-        ("🔒 Bloquear", HitAction::LockScreen, false),
-        ("🎛 Sistema", HitAction::OpenSystemSettings, true),
+        ("applets-screenshooter-symbolic", "Captura", HitAction::TakeScreenshot, false),
+        ("system-lock-screen-symbolic", "Bloquear", HitAction::LockScreen, false),
+        ("preferences-system-symbolic", "Sistema", HitAction::OpenSystemSettings, true),
     ];
 
-    for (i, (label, act, accent_bg)) in actions.iter().enumerate() {
+    for (i, (icon_name, label, act, accent_bg)) in actions.iter().enumerate() {
         let bx = x + 18.0 + i as f64 * (btn_w + btn_gap);
         rounded_rect(cr, bx, bot_y, btn_w, 26.0, 13.0);
         if *accent_bg {
@@ -987,12 +1108,14 @@ fn draw_expanded_controls(
         }
         let _ = cr.fill();
 
-        if *accent_bg {
-            cr.set_source_rgba(ar, ag, ab, ctx.content_alpha);
+        let fg = if *accent_bg {
+            [ar, ag, ab, ctx.content_alpha]
         } else {
-            cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
-        }
-        draw_text_aligned(cr, label, bx, bot_y, btn_w, 26.0, "Sans Bold 8.5", pango::Alignment::Center, true);
+            [tr, tg, tb, ta * ctx.content_alpha]
+        };
+        draw_system_icon(cr, icon_name, bx + 12.0, bot_y + 6.0, 14, fg);
+        cr.set_source_rgba(fg[0], fg[1], fg[2], fg[3]);
+        draw_text_aligned(cr, label, bx + 30.0, bot_y, btn_w - 36.0, 26.0, "Sans Bold 8.5", pango::Alignment::Left, true);
         hits.push(HitRegion {
             x: bx,
             y: bot_y,
@@ -1055,8 +1178,16 @@ fn draw_control_tile(
     cr.arc(cx, cy, 15.0, 0.0, 2.0 * PI);
     let _ = cr.fill();
 
-    cr.set_source_rgba(1.0, 1.0, 1.0, if active { alpha } else { 0.75 * alpha });
-    draw_text_aligned(cr, icon, cx - 15.0, cy - 15.0, 30.0, 30.0, "Sans Bold 10.5", pango::Alignment::Center, true);
+    draw_system_icon_centered(
+        cr,
+        icon,
+        cx - 15.0,
+        cy - 15.0,
+        30.0,
+        30.0,
+        16,
+        [1.0, 1.0, 1.0, if active { alpha } else { 0.78 * alpha }],
+    );
 
     let text_x = x + 44.0;
     let text_w = if has_sub_settings { w - 72.0 } else { w - 52.0 };
@@ -1073,8 +1204,7 @@ fn draw_control_tile(
         rounded_rect(cr, sx, sy, 20.0, 22.0, 10.0);
         cr.set_source_rgba(tr, tg, tb, 0.10 * alpha);
         let _ = cr.fill();
-        cr.set_source_rgba(sr, sg, sb, sa * alpha);
-        draw_text_aligned(cr, "›", sx, sy, 20.0, 22.0, "Sans Bold 11", pango::Alignment::Center, true);
+        draw_system_icon_centered(cr, "go-next-symbolic", sx, sy, 20.0, 22.0, 12, [sr, sg, sb, sa * alpha]);
         hits.push(HitRegion {
             x: sx - 2.0,
             y,
