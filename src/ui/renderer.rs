@@ -11,6 +11,14 @@ pub enum HitAction {
     SelectPlayer(usize),
     SwitchToHub,
     SwitchToMusic,
+    SwitchToControls,
+    ToggleWifi,
+    OpenWifiSettings,
+    ToggleBluetooth,
+    OpenBluetoothSettings,
+    CyclePowerProfile,
+    LockScreen,
+    OpenSystemSettings,
     DismissNotification,
     OpenSettings,
     ToggleDnd,
@@ -93,9 +101,10 @@ pub fn target_dimensions(
         IslandMode::Call => (380.0, 92.0, 30.0),
         IslandMode::ExpandedMusic => {
             let h = if player_count > 1 { 174.0 } else { 148.0 };
-            (396.0, h, 34.0)
+            (404.0, h, 34.0)
         }
-        IslandMode::ExpandedHub => (396.0, 196.0, 34.0),
+        IslandMode::ExpandedHub => (404.0, 200.0, 34.0),
+        IslandMode::ExpandedControls => (404.0, 212.0, 34.0),
     }
 }
 
@@ -177,6 +186,7 @@ pub fn draw_island(cr: &cairo::Context, ctx: &RenderContext) -> Vec<HitRegion> {
         IslandMode::Call => draw_call(cr, ctx, x, y, w, h, &palette, &mut hits),
         IslandMode::ExpandedMusic => draw_expanded_music(cr, ctx, x, y, w, h, &palette, &mut hits),
         IslandMode::ExpandedHub => draw_expanded_hub(cr, ctx, x, y, w, h, &palette, &mut hits),
+        IslandMode::ExpandedControls => draw_expanded_controls(cr, ctx, x, y, w, h, &palette, &mut hits),
     }
 
     cr.restore().ok();
@@ -624,40 +634,56 @@ fn draw_expanded_hub(
     cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
     draw_text_aligned(cr, &date_str, x + 22.0, y + 46.0, 220.0, 18.0, "Sans 9.5", pango::Alignment::Left, false);
 
-    // Quick switch back to Music if players are active
+    // Quick switch to Music (if active) and Controls (Toggles)
+    let mut right_btn_x = x + w - 18.0;
+
+    // Settings gear
+    let gear_w = 28.0;
+    right_btn_x -= gear_w;
+    let set_y = y + 18.0;
+    rounded_rect(cr, right_btn_x, set_y, gear_w, 28.0, 14.0);
+    cr.set_source_rgba(tr, tg, tb, 0.10 * ctx.content_alpha);
+    let _ = cr.fill();
+    cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
+    draw_text_aligned(cr, "⚙", right_btn_x, set_y, gear_w, 28.0, "Sans 11", pango::Alignment::Center, true);
+    hits.push(HitRegion {
+        x: right_btn_x,
+        y: set_y,
+        w: gear_w,
+        h: 28.0,
+        action: HitAction::OpenSettings,
+    });
+
+    // Toggles / Control Center button
+    right_btn_x -= 84.0;
+    rounded_rect(cr, right_btn_x, set_y, 78.0, 28.0, 14.0);
+    cr.set_source_rgba(ar, ag, ab, 0.22 * ctx.content_alpha);
+    let _ = cr.fill();
+    cr.set_source_rgba(ar, ag, ab, ctx.content_alpha);
+    draw_text_aligned(cr, "⚡ Panel ›", right_btn_x, set_y, 78.0, 28.0, "Sans Bold 8.5", pango::Alignment::Center, true);
+    hits.push(HitRegion {
+        x: right_btn_x,
+        y: set_y,
+        w: 78.0,
+        h: 28.0,
+        action: HitAction::SwitchToControls,
+    });
+
     if !ctx.players.is_empty() {
-        let mus_w = 80.0;
-        let mus_x = x + w - 188.0;
-        let mus_y = y + 18.0;
-        rounded_rect(cr, mus_x, mus_y, mus_w, 28.0, 14.0);
-        cr.set_source_rgba(ar, ag, ab, 0.20 * ctx.content_alpha);
+        right_btn_x -= 64.0;
+        rounded_rect(cr, right_btn_x, set_y, 58.0, 28.0, 14.0);
+        cr.set_source_rgba(tr, tg, tb, 0.10 * ctx.content_alpha);
         let _ = cr.fill();
-        cr.set_source_rgba(ar, ag, ab, ctx.content_alpha);
-        draw_text_aligned(cr, "‹ 🎵", mus_x, mus_y, mus_w, 28.0, "Sans Bold 9", pango::Alignment::Center, true);
+        cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
+        draw_text_aligned(cr, "‹ 🎵", right_btn_x, set_y, 58.0, 28.0, "Sans Bold 9", pango::Alignment::Center, true);
         hits.push(HitRegion {
-            x: mus_x,
-            y: mus_y,
-            w: mus_w,
+            x: right_btn_x,
+            y: set_y,
+            w: 58.0,
             h: 28.0,
             action: HitAction::SwitchToMusic,
         });
     }
-
-    // Settings pill button
-    let set_x = x + w - 102.0;
-    let set_y = y + 18.0;
-    rounded_rect(cr, set_x, set_y, 84.0, 28.0, 14.0);
-    cr.set_source_rgba(tr, tg, tb, 0.12 * ctx.content_alpha);
-    let _ = cr.fill();
-    cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
-    draw_text_aligned(cr, "⚙ Config", set_x, set_y, 84.0, 28.0, "Sans Bold 9", pango::Alignment::Center, true);
-    hits.push(HitRegion {
-        x: set_x,
-        y: set_y,
-        w: 84.0,
-        h: 28.0,
-        action: HitAction::OpenSettings,
-    });
 
     // Interactive Volume row
     let vol_y = y + 74.0;
@@ -775,6 +801,295 @@ fn draw_expanded_hub(
         w: shot_w,
         h: 28.0,
         action: HitAction::TakeScreenshot,
+    });
+}
+
+fn draw_expanded_controls(
+    cr: &cairo::Context,
+    ctx: &RenderContext,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    palette: &crate::config::ThemePalette,
+    hits: &mut Vec<HitRegion>,
+) {
+    let [tr, tg, tb, ta] = palette.text_primary;
+    let [sr, sg, sb, sa] = palette.text_secondary;
+    let [ar, ag, ab] = palette.accent;
+
+    // Header: Back to Hub + Title + Battery + Settings
+    let back_x = x + 18.0;
+    let top_y = y + 14.0;
+    rounded_rect(cr, back_x, top_y, 68.0, 26.0, 13.0);
+    cr.set_source_rgba(tr, tg, tb, 0.10 * ctx.content_alpha);
+    let _ = cr.fill();
+    cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
+    draw_text_aligned(cr, "‹ Hub", back_x, top_y, 68.0, 26.0, "Sans Bold 8.5", pango::Alignment::Center, true);
+    hits.push(HitRegion {
+        x: back_x,
+        y: top_y,
+        w: 68.0,
+        h: 26.0,
+        action: HitAction::SwitchToHub,
+    });
+
+    cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
+    draw_text_aligned(cr, "Control Center", x + 94.0, top_y, 160.0, 26.0, "Sans Bold 10.5", pango::Alignment::Left, true);
+
+    if let Some(bat) = ctx.sys_stats.battery_pct {
+        let bat_lbl = if ctx.sys_stats.battery_charging {
+            format!("⚡ {}%", bat)
+        } else {
+            format!("🔋 {}%", bat)
+        };
+        cr.set_source_rgba(sr, sg, sb, sa * ctx.content_alpha);
+        draw_text_aligned(cr, &bat_lbl, x + w - 122.0, top_y, 64.0, 26.0, "Sans Bold 9", pango::Alignment::Right, true);
+    }
+
+    let gear_x = x + w - 48.0;
+    rounded_rect(cr, gear_x, top_y, 30.0, 26.0, 13.0);
+    cr.set_source_rgba(tr, tg, tb, 0.10 * ctx.content_alpha);
+    let _ = cr.fill();
+    cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
+    draw_text_aligned(cr, "⚙", gear_x, top_y, 30.0, 26.0, "Sans 10.5", pango::Alignment::Center, true);
+    hits.push(HitRegion {
+        x: gear_x,
+        y: top_y,
+        w: 30.0,
+        h: 26.0,
+        action: HitAction::OpenSettings,
+    });
+
+    // 2x2 Smartphone Glass Control Tiles
+    let tile_gap = 10.0;
+    let tile_w = (w - 36.0 - tile_gap) * 0.5;
+    let tile_h = 54.0;
+    let col1_x = x + 18.0;
+    let col2_x = col1_x + tile_w + tile_gap;
+    let row1_y = y + 50.0;
+    let row2_y = row1_y + tile_h + 8.0;
+
+    // 1) Wi-Fi Tile
+    let wifi_sub = if !ctx.sys_stats.wifi_enabled {
+        "Apagado"
+    } else {
+        ctx.sys_stats.wifi_ssid.as_deref().unwrap_or("Sin conexión")
+    };
+    draw_control_tile(
+        cr,
+        col1_x,
+        row1_y,
+        tile_w,
+        tile_h,
+        ctx.sys_stats.wifi_enabled,
+        [0.22, 0.58, 1.0],
+        "📶",
+        "Wi-Fi",
+        wifi_sub,
+        true,
+        palette,
+        ctx.content_alpha,
+        hits,
+        HitAction::ToggleWifi,
+        Some(HitAction::OpenWifiSettings),
+    );
+
+    // 2) Bluetooth Tile
+    let bt_sub = if !ctx.sys_stats.bt_enabled {
+        "Apagado"
+    } else {
+        ctx.sys_stats.bt_device.as_deref().unwrap_or("Activado")
+    };
+    draw_control_tile(
+        cr,
+        col2_x,
+        row1_y,
+        tile_w,
+        tile_h,
+        ctx.sys_stats.bt_enabled,
+        [0.28, 0.52, 1.0],
+        "ᛒ",
+        "Bluetooth",
+        bt_sub,
+        true,
+        palette,
+        ctx.content_alpha,
+        hits,
+        HitAction::ToggleBluetooth,
+        Some(HitAction::OpenBluetoothSettings),
+    );
+
+    // 3) Power Profile & Battery Tile
+    let (pwr_label, pwr_rgb) = match ctx.sys_stats.power_profile.as_str() {
+        "performance" => ("Rendimiento", [1.0, 0.42, 0.28]),
+        "power-saver" => ("Ahorro", [0.24, 0.85, 0.48]),
+        _ => ("Balanceado", [ar, ag, ab]),
+    };
+    draw_control_tile(
+        cr,
+        col1_x,
+        row2_y,
+        tile_w,
+        tile_h,
+        true,
+        pwr_rgb,
+        "⚡",
+        "Energía",
+        pwr_label,
+        false,
+        palette,
+        ctx.content_alpha,
+        hits,
+        HitAction::CyclePowerProfile,
+        None,
+    );
+
+    // 4) Do Not Disturb Tile
+    let dnd_sub = if ctx.dnd_active { "Silenciado" } else { "Desactivado" };
+    draw_control_tile(
+        cr,
+        col2_x,
+        row2_y,
+        tile_w,
+        tile_h,
+        ctx.dnd_active,
+        [0.64, 0.44, 1.0],
+        "🌙",
+        "No Molestar",
+        dnd_sub,
+        false,
+        palette,
+        ctx.content_alpha,
+        hits,
+        HitAction::ToggleDnd,
+        None,
+    );
+
+    // Bottom Quick Actions: Screenshot, Lock Screen, System Settings
+    let bot_y = y + h - 38.0;
+    let btn_gap = 8.0;
+    let btn_w = (w - 36.0 - 2.0 * btn_gap) / 3.0;
+
+    let actions = [
+        ("📸 Captura", HitAction::TakeScreenshot, false),
+        ("🔒 Bloquear", HitAction::LockScreen, false),
+        ("🎛 Sistema", HitAction::OpenSystemSettings, true),
+    ];
+
+    for (i, (label, act, accent_bg)) in actions.iter().enumerate() {
+        let bx = x + 18.0 + i as f64 * (btn_w + btn_gap);
+        rounded_rect(cr, bx, bot_y, btn_w, 26.0, 13.0);
+        if *accent_bg {
+            cr.set_source_rgba(ar, ag, ab, 0.20 * ctx.content_alpha);
+        } else {
+            cr.set_source_rgba(tr, tg, tb, 0.10 * ctx.content_alpha);
+        }
+        let _ = cr.fill();
+
+        if *accent_bg {
+            cr.set_source_rgba(ar, ag, ab, ctx.content_alpha);
+        } else {
+            cr.set_source_rgba(tr, tg, tb, ta * ctx.content_alpha);
+        }
+        draw_text_aligned(cr, label, bx, bot_y, btn_w, 26.0, "Sans Bold 8.5", pango::Alignment::Center, true);
+        hits.push(HitRegion {
+            x: bx,
+            y: bot_y,
+            w: btn_w,
+            h: 26.0,
+            action: *act,
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_control_tile(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    active: bool,
+    active_rgb: [f64; 3],
+    icon: &str,
+    title: &str,
+    subtitle: &str,
+    has_sub_settings: bool,
+    palette: &crate::config::ThemePalette,
+    alpha: f64,
+    hits: &mut Vec<HitRegion>,
+    main_action: HitAction,
+    sub_action: Option<HitAction>,
+) {
+    let [tr, tg, tb, ta] = palette.text_primary;
+    let [sr, sg, sb, sa] = palette.text_secondary;
+    let [ar, ag, ab] = active_rgb;
+
+    rounded_rect(cr, x, y, w, h, 16.0);
+    if active {
+        cr.set_source_rgba(ar, ag, ab, 0.18 * alpha);
+    } else {
+        cr.set_source_rgba(tr, tg, tb, 0.07 * alpha);
+    }
+    let _ = cr.fill_preserve();
+
+    cr.set_source_rgba(
+        if active { ar } else { tr },
+        if active { ag } else { tg },
+        if active { ab } else { tb },
+        if active { 0.35 * alpha } else { 0.10 * alpha },
+    );
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    // Icon circle
+    let cx = x + 22.0;
+    let cy = y + h * 0.5;
+    cr.set_source_rgba(
+        if active { ar } else { tr },
+        if active { ag } else { tg },
+        if active { ab } else { tb },
+        if active { 0.90 * alpha } else { 0.14 * alpha },
+    );
+    cr.arc(cx, cy, 15.0, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+
+    cr.set_source_rgba(1.0, 1.0, 1.0, if active { alpha } else { 0.75 * alpha });
+    draw_text_aligned(cr, icon, cx - 15.0, cy - 15.0, 30.0, 30.0, "Sans Bold 10.5", pango::Alignment::Center, true);
+
+    let text_x = x + 44.0;
+    let text_w = if has_sub_settings { w - 72.0 } else { w - 52.0 };
+    cr.set_source_rgba(tr, tg, tb, ta * alpha);
+    draw_text_aligned(cr, title, text_x, y + 10.0, text_w, 18.0, "Sans Bold 9.5", pango::Alignment::Left, false);
+
+    cr.set_source_rgba(sr, sg, sb, sa * alpha);
+    draw_text_aligned(cr, subtitle, text_x, y + 29.0, text_w, 16.0, "Sans 8", pango::Alignment::Left, false);
+
+    // Optional sub-settings chevron button on right of tile
+    if let (true, Some(sub_act)) = (has_sub_settings, sub_action) {
+        let sx = x + w - 26.0;
+        let sy = y + (h - 22.0) * 0.5;
+        rounded_rect(cr, sx, sy, 20.0, 22.0, 10.0);
+        cr.set_source_rgba(tr, tg, tb, 0.10 * alpha);
+        let _ = cr.fill();
+        cr.set_source_rgba(sr, sg, sb, sa * alpha);
+        draw_text_aligned(cr, "›", sx, sy, 20.0, 22.0, "Sans Bold 11", pango::Alignment::Center, true);
+        hits.push(HitRegion {
+            x: sx - 2.0,
+            y,
+            w: 28.0,
+            h,
+            action: sub_act,
+        });
+    }
+
+    hits.push(HitRegion {
+        x,
+        y,
+        w: if has_sub_settings { w - 28.0 } else { w },
+        h,
+        action: main_action,
     });
 }
 

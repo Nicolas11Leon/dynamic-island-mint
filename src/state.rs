@@ -4,6 +4,7 @@ use std::time::Instant;
 pub enum IslandMode {
     Compact,
     ExpandedHub,
+    ExpandedControls,
     ExpandedMusic,
     Notification,
     Call,
@@ -39,6 +40,11 @@ pub struct SystemStats {
     pub battery_pct: Option<u8>,
     pub battery_charging: bool,
     pub brightness_pct: Option<u8>,
+    pub wifi_enabled: bool,
+    pub wifi_ssid: Option<String>,
+    pub bt_enabled: bool,
+    pub bt_device: Option<String>,
+    pub power_profile: String,
 }
 
 #[derive(Debug, Clone)]

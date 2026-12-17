@@ -2,6 +2,7 @@ use crate::state::{IslandEvent, SystemStats};
 use std::fs;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
+use tokio::process::Command;
 use zbus::Connection;
 
 pub async fn run_system_monitor(tx: Sender<IslandEvent>) {
@@ -29,12 +30,21 @@ pub async fn run_system_monitor(tx: Sender<IslandEvent>) {
             None
         };
 
+        let (wifi_enabled, wifi_ssid) = query_wifi().await;
+        let (bt_enabled, bt_device) = query_bluetooth().await;
+        let power_profile = query_power_profile().await;
+
         let _ = tx.send(IslandEvent::SystemStatsUpdated(SystemStats {
             cpu_pct,
             ram_pct,
             battery_pct,
             battery_charging,
             brightness_pct,
+            wifi_enabled,
+            wifi_ssid,
+            bt_enabled,
+            bt_device,
+            power_profile,
         }));
 
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -109,6 +119,73 @@ async fn query_brightness(conn: &Connection) -> Option<u8> {
     Some(pct.min(100) as u8)
 }
 
+async fn query_wifi() -> (bool, Option<String>) {
+    let Ok(radio_out) = Command::new("nmcli").args(["radio", "wifi"]).output().await else {
+        return (false, None);
+    };
+    let enabled = String::from_utf8_lossy(&radio_out.stdout)
+        .trim()
+        .eq_ignore_ascii_case("enabled");
+    if !enabled {
+        return (false, None);
+    }
+
+    let Ok(dev_out) = Command::new("nmcli")
+        .args(["-t", "-f", "ACTIVE,SSID", "dev", "wifi"])
+        .output()
+        .await
+    else {
+        return (true, None);
+    };
+    let ssid = String::from_utf8_lossy(&dev_out.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("yes:"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    (true, ssid)
+}
+
+async fn query_bluetooth() -> (bool, Option<String>) {
+    let Ok(show_out) = Command::new("bluetoothctl").arg("show").output().await else {
+        return (false, None);
+    };
+    let powered = String::from_utf8_lossy(&show_out.stdout)
+        .lines()
+        .any(|l| l.trim() == "Powered: yes");
+    if !powered {
+        return (false, None);
+    }
+
+    let Ok(dev_out) = Command::new("bluetoothctl")
+        .args(["devices", "Connected"])
+        .output()
+        .await
+    else {
+        return (true, None);
+    };
+    let device = String::from_utf8_lossy(&dev_out.stdout)
+        .lines()
+        .next()
+        .and_then(|l| l.splitn(3, ' ').nth(2))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    (true, device)
+}
+
+async fn query_power_profile() -> String {
+    let Ok(out) = Command::new("powerprofilesctl").arg("get").output().await else {
+        return "balanced".to_string();
+    };
+    let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if val.is_empty() {
+        "balanced".to_string()
+    } else {
+        val
+    }
+}
+
 pub fn set_brightness_blocking(percent: u8) {
     let pct = percent.clamp(5, 100);
     let _ = std::process::Command::new("gdbus")
@@ -123,6 +200,38 @@ pub fn set_brightness_blocking(percent: u8) {
             "org.cinnamon.SettingsDaemon.Power.Screen.SetPercentage",
             &pct.to_string(),
         ])
+        .spawn();
+}
+
+pub fn toggle_wifi_blocking(enable: bool) {
+    let state = if enable { "on" } else { "off" };
+    let _ = std::process::Command::new("nmcli")
+        .args(["radio", "wifi", state])
+        .spawn();
+}
+
+pub fn toggle_bluetooth_blocking(enable: bool) {
+    let state = if enable { "on" } else { "off" };
+    let _ = std::process::Command::new("bluetoothctl")
+        .args(["power", state])
+        .spawn();
+}
+
+pub fn set_power_profile_blocking(profile: &str) {
+    let _ = std::process::Command::new("powerprofilesctl")
+        .args(["set", profile])
+        .spawn();
+}
+
+pub fn open_cinnamon_settings(panel: &str) {
+    let _ = std::process::Command::new("cinnamon-settings")
+        .arg(panel)
+        .spawn();
+}
+
+pub fn lock_screen_blocking() {
+    let _ = std::process::Command::new("cinnamon-screensaver-command")
+        .arg("-l")
         .spawn();
 }
 

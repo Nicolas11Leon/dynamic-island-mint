@@ -1,7 +1,11 @@
 use crate::config::Config;
 use crate::physics::Spring;
 use crate::services::audio::{set_volume_blocking, toggle_mute_blocking};
-use crate::services::system::{set_brightness_blocking, take_area_screenshot};
+use crate::services::system::{
+    lock_screen_blocking, open_cinnamon_settings, set_brightness_blocking,
+    set_power_profile_blocking, take_area_screenshot, toggle_bluetooth_blocking,
+    toggle_wifi_blocking,
+};
 use crate::state::{IslandEvent, IslandMode, MediaCommand, MediaInfo, NotificationInfo, SystemStats};
 use crate::ui::renderer::{draw_island, target_dimensions, HitAction, HitRegion, RenderContext};
 use crate::ui::settings::open_settings_window;
@@ -15,7 +19,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
 const CANVAS_W: i32 = 440;
-const CANVAS_H: i32 = 220;
+const CANVAS_H: i32 = 240;
 
 struct AppState {
     config: Rc<RefCell<Config>>,
@@ -288,12 +292,15 @@ pub fn build_and_run_ui(
             );
             let dx = px - start_x;
 
-            if !is_slider && dx.abs() > 26.0 && matches!(s.mode, IslandMode::ExpandedMusic | IslandMode::ExpandedHub) {
-                s.mode = match s.mode {
-                    IslandMode::ExpandedMusic => IslandMode::ExpandedHub,
-                    IslandMode::ExpandedHub if !s.players.is_empty() => IslandMode::ExpandedMusic,
-                    other => other,
-                };
+            if !is_slider
+                && dx.abs() > 26.0
+                && matches!(
+                    s.mode,
+                    IslandMode::ExpandedMusic | IslandMode::ExpandedHub | IslandMode::ExpandedControls
+                )
+            {
+                let forward = dx < 0.0; // swipe left = next page, swipe right = previous page
+                s.mode = cycle_expanded_page(s.mode, forward, !s.players.is_empty());
                 s.update_targets();
                 da.queue_draw();
                 return glib::Propagation::Stop;
@@ -346,6 +353,55 @@ pub fn build_and_run_ui(
                             s.mode = IslandMode::ExpandedMusic;
                             s.update_targets();
                         }
+                    }
+                    HitAction::SwitchToControls => {
+                        s.mode = IslandMode::ExpandedControls;
+                        s.update_targets();
+                    }
+                    HitAction::ToggleWifi => {
+                        let next = !s.sys_stats.wifi_enabled;
+                        s.sys_stats.wifi_enabled = next;
+                        if !next {
+                            s.sys_stats.wifi_ssid = None;
+                        }
+                        toggle_wifi_blocking(next);
+                    }
+                    HitAction::OpenWifiSettings => {
+                        s.mode = IslandMode::Compact;
+                        s.update_targets();
+                        open_cinnamon_settings("network");
+                    }
+                    HitAction::ToggleBluetooth => {
+                        let next = !s.sys_stats.bt_enabled;
+                        s.sys_stats.bt_enabled = next;
+                        if !next {
+                            s.sys_stats.bt_device = None;
+                        }
+                        toggle_bluetooth_blocking(next);
+                    }
+                    HitAction::OpenBluetoothSettings => {
+                        s.mode = IslandMode::Compact;
+                        s.update_targets();
+                        open_cinnamon_settings("bluetooth");
+                    }
+                    HitAction::CyclePowerProfile => {
+                        let next = match s.sys_stats.power_profile.as_str() {
+                            "balanced" => "performance",
+                            "performance" => "power-saver",
+                            _ => "balanced",
+                        };
+                        s.sys_stats.power_profile = next.to_string();
+                        set_power_profile_blocking(next);
+                    }
+                    HitAction::LockScreen => {
+                        s.mode = IslandMode::Compact;
+                        s.update_targets();
+                        lock_screen_blocking();
+                    }
+                    HitAction::OpenSystemSettings => {
+                        s.mode = IslandMode::Compact;
+                        s.update_targets();
+                        open_cinnamon_settings("");
                     }
                     HitAction::DismissNotification => {
                         s.notification = None;
@@ -412,14 +468,12 @@ pub fn build_and_run_ui(
             let mut s = st.borrow_mut();
             match ev.direction() {
                 gdk::ScrollDirection::Left | gdk::ScrollDirection::Right => {
-                    if matches!(s.mode, IslandMode::ExpandedMusic | IslandMode::ExpandedHub) {
-                        s.mode = match s.mode {
-                            IslandMode::ExpandedMusic => IslandMode::ExpandedHub,
-                            IslandMode::ExpandedHub if !s.players.is_empty() => {
-                                IslandMode::ExpandedMusic
-                            }
-                            other => other,
-                        };
+                    if matches!(
+                        s.mode,
+                        IslandMode::ExpandedMusic | IslandMode::ExpandedHub | IslandMode::ExpandedControls
+                    ) {
+                        let forward = ev.direction() == gdk::ScrollDirection::Right;
+                        s.mode = cycle_expanded_page(s.mode, forward, !s.players.is_empty());
                         s.update_targets();
                         da.queue_draw();
                     }
@@ -610,6 +664,20 @@ pub fn build_and_run_ui(
     window.show_all();
     let s = state.borrow();
     update_input_shape(&window, s.w_spring.value, s.h_spring.value);
+}
+
+fn cycle_expanded_page(current: IslandMode, forward: bool, has_music: bool) -> IslandMode {
+    match (current, forward, has_music) {
+        (IslandMode::ExpandedMusic, true, _) => IslandMode::ExpandedHub,
+        (IslandMode::ExpandedMusic, false, _) => IslandMode::ExpandedControls,
+        (IslandMode::ExpandedHub, true, _) => IslandMode::ExpandedControls,
+        (IslandMode::ExpandedHub, false, true) => IslandMode::ExpandedMusic,
+        (IslandMode::ExpandedHub, false, false) => IslandMode::ExpandedControls,
+        (IslandMode::ExpandedControls, true, true) => IslandMode::ExpandedMusic,
+        (IslandMode::ExpandedControls, true, false) => IslandMode::ExpandedHub,
+        (IslandMode::ExpandedControls, false, _) => IslandMode::ExpandedHub,
+        (other, _, _) => other,
+    }
 }
 
 fn position_window(window: &gtk::ApplicationWindow, config: &Config) {
